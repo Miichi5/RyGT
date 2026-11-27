@@ -104,11 +104,12 @@ public:
     /// ryGT: frame generation's per-frame preparation, recorded before the present submit.
     void PrepareFrameGeneration(vk::CommandBuffer cmdbuf
 #ifdef RYTY_GPU
-        , const RytyFrameGen::SceneInputs* scene = nullptr, bool fresh_frame = true
+        , const RytyFrameGen::SceneInputs* scene = nullptr, bool fresh_frame = true,
+        vk::Rect2D picture = {}
 #endif
     ) {
 #ifdef RYTY_GPU
-        framegen.Prepare(cmdbuf, swapchain, extent, needs_hdr, scene, fresh_frame);
+        framegen.Prepare(cmdbuf, swapchain, extent, needs_hdr, scene, fresh_frame, picture);
         RytyDlssG::Prepare(instance.GetDevice(), instance.GetAllocator(), cmdbuf, extent, scene);
 #endif
     }

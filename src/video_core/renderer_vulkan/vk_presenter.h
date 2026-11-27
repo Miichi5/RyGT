@@ -152,6 +152,8 @@ private:
 
 private:
     float expected_ratio{1920.0 / 1080.0f};
+    vk::Rect2D framegen_picture{}; ///< FIX-SGT-199: where the game picture was drawn last
+
     u32 expected_frame_width{1920};
     u32 expected_frame_height{1080};
     vk::Extent2D logged_dlss_display_size{};

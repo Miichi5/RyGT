@@ -535,7 +535,7 @@ vk::Result FrameGen::Present(vk::Queue queue, const vk::PresentInfoKHR& info) co
 }
 
 void FrameGen::Prepare(vk::CommandBuffer cmdbuf, vk::SwapchainKHR swapchain, vk::Extent2D size,
-                       bool hdr, const SceneInputs* scene, bool fresh_frame) {
+                       bool hdr, const SceneInputs* scene, bool fresh_frame, vk::Rect2D picture) {
     if (!framegen_context) {
         return;
     }
@@ -633,8 +633,16 @@ void FrameGen::Prepare(vk::CommandBuffer cmdbuf, vk::SwapchainKHR swapchain, vk:
         : FfxApiResource{};
     config.flags = 0;
     config.onlyPresentGenerated = false;
-    config.generationRect = {0, 0, static_cast<int32_t>(size.width),
-                             static_cast<int32_t>(size.height)};
+    // FIX-SGT-199: only the picture's area (a 16:9 picture on a 16:10 screen has black bars
+    // above and below, which generation otherwise filled with an after-image of the motion).
+    const bool picture_inside = picture.extent.width && picture.extent.height &&
+        picture.offset.x >= 0 && picture.offset.y >= 0 &&
+        u32(picture.offset.x) + picture.extent.width <= size.width &&
+        u32(picture.offset.y) + picture.extent.height <= size.height;
+    config.generationRect = picture_inside
+        ? FfxApiRect2D{picture.offset.x, picture.offset.y, static_cast<int32_t>(picture.extent.width),
+                       static_cast<int32_t>(picture.extent.height)}
+        : FfxApiRect2D{0, 0, static_cast<int32_t>(size.width), static_cast<int32_t>(size.height)};
     config.frameID = frame_id;
     auto result = g_api.configure(reinterpret_cast<ffxContext*>(&framegen_context), &config.header);
     if (result != FFX_API_RETURN_OK) {
