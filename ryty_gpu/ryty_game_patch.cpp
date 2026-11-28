@@ -4812,7 +4812,34 @@ void PS4_SYSV_ABI ConfigureTargets() {
     auto* aspect = reinterpret_cast<float*>(game + projection_aspect);
     const bool changed = active_extent.load(std::memory_order_relaxed) != extent;
     bool applied = false;
-    const bool base_targets = !game[0x62ef250] && !game[0x62ef608] && !game[0x62f5518];
+    // FIX-SGT-250: PS4 Pro mode on a 1080p TV sets only the first flag (0x62ef250 = 1) and keeps
+    // the base PS4's 1920x1080 flips and scene (DIAG-SGT-249, 2026-11-28), so the layout applies
+    // there too. A 4K TV draws its checkerboard picture itself: still skipped.
+    // (Ryty::GetProMode() answers Base for GT7: GT7's Pro mode is the runtime's, read here as
+    // the GT7 code above does.)
+    static const bool pro_1080 = [] {
+        const char* neo = std::getenv("SHADGT_NEO");
+        const char* tv = std::getenv("SHADGT_NEO_TV");
+        return neo && std::string_view{neo} == "1" && tv && std::string_view{tv} == "1080";
+    }();
+    const bool base_targets = (!game[0x62ef250] || pro_1080) && !game[0x62ef608] && !game[0x62f5518];
+    {
+        // DIAG-SGT-249: what GT7's targets hold when the layout is wanted (PS4 Pro mode skips it:
+        // base_targets is false there). Once per distinct state.
+        static std::string last;
+        const auto* flips = reinterpret_cast<const u32*>(game + first_flip_size);
+        const auto* sc = reinterpret_cast<const u32*>(game + scene_size);
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "flags %02x %02x %02x, flips %ux%u %ux%u %ux%u, scene %ux%u, want %ux%u %s",
+                      game[0x62ef250], game[0x62ef608], game[0x62f5518], flips[0] & 0xffff,
+                      flips[0] >> 16, flips[16] & 0xffff, flips[16] >> 16, flips[32] & 0xffff,
+                      flips[32] >> 16, sc[0], sc[1], width, scene_height, track ? "track" : "menu");
+        if (last != line) {
+            last = line;
+            std::fprintf(stderr, "[native] DIAG-SGT-249 GT7 targets: %s\n", line);
+        }
+    }
     if (base_targets && (changed || (wide && std::atomic_ref<float>(*aspect).load(std::memory_order_relaxed) != ratio))) {
         const u32 race_flip = PackedExtent(output_width, output_height);
         const u32 menu_flip = PackedExtent(menu_width, menu_height);
