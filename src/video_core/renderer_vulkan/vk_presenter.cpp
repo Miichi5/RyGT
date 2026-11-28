@@ -2217,6 +2217,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
 
                 ImGui::SetCursorPos(ImGui::GetCursorStartPos() + offset);
                 ImGui::Image(game_texture, size);
+                {
+                    // FIX-SGT-199: the picture's rectangle in the swapchain, for frame generation.
+                    const ImVec2 min = ImGui::GetItemRectMin();
+                    const ImVec2 item = ImGui::GetItemRectSize();
+                    framegen_picture = vk::Rect2D{{s32(min.x + .5f), s32(min.y + .5f)},
+                                                  {u32(item.x + .5f), u32(item.y + .5f)}};
+                }
                 if (stretch) {
                     DrawHudEditor(ImGui::GetItemRectMin(), ImGui::GetItemRectSize());
                 }
@@ -2306,7 +2313,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
 #ifdef RYTY_GPU
         swapchain.PrepareFrameGeneration(cmdbuf,
             frame->framegen_scene.inputs.valid ? &frame->framegen_scene.inputs : nullptr,
-            is_game_frame && !is_reusing_frame && !Libraries::SystemService::IsSplashVisible());
+            is_game_frame && !is_reusing_frame && !Libraries::SystemService::IsSplashVisible(),
+            framegen_picture);
 #else
         swapchain.PrepareFrameGeneration(cmdbuf);
 #endif

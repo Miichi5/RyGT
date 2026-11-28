@@ -69,8 +69,11 @@ public:
 
     /// Per presented game frame, before the frame's command buffer is submitted: configures
     /// frame generation and records its preparation.
+    /// FIX-SGT-199: `picture` is where the game picture is in the swapchain image (empty: all of
+    /// it); generation is limited to it, so letterbox bars are not interpolated.
     void Prepare(vk::CommandBuffer cmdbuf, vk::SwapchainKHR swapchain, vk::Extent2D size,
-                 bool hdr, const SceneInputs* scene = nullptr, bool fresh_frame = true);
+                 bool hdr, const SceneInputs* scene = nullptr, bool fresh_frame = true,
+                 vk::Rect2D picture = {});
 
 private:
     void CreateAuxImages(vk::CommandBuffer cmdbuf, vk::Extent2D size);
