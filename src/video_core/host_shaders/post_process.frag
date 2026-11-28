@@ -207,7 +207,12 @@ void main() {
         const float cover_bottom =
             dot(texture(hudWhite, vec2(0.75, 0.95)).rgb - texture(hudBlack, vec2(0.75, 0.95)).rgb,
                 vec3(1.0 / 3.0));
-        const bool overlay = cover_top < 0.9 && cover_bottom < 0.9;
+        // FIX-SGT-236: with the pieces chosen from the race's state (count.y), only while none
+        // is shown apart: in a race the rear-view mirror, a competitor's label or the large gauges
+        // cover these spots too, and the pieces must stay at the edges. Outside the race (the
+        // pre-race page, the pause menu) the two spots decide as before.
+        const bool overlay = (layout_.count.y == 0u || layout_.count.x == 0u) &&
+                             cover_top < 0.9 && cover_bottom < 0.9;
         const uint count = overlay ? 0u : min(layout_.count.x, 16u);
         // FEAT-SGT-235: a HUD that starts with GT7's menu bar on a taller screen (the pre-race
         // page; hud_bar.comp): the bar goes to the screen's top edge and the rest of the HUD to
@@ -215,6 +220,17 @@ void main() {
         // just under the bar (the top of what hangs from it, such as the pre-race page's
         // "World Circuits / Single Race" band), so that stays joined to the bar.
         const bool menu_bar_hud = overlay && pp.hud_y0 > 0.0 && hud_bar.x != 0.0;
+        // FIX-SGT-244: a placed piece shows where it was placed. FEAT-SGT-235 (b5435f3f9) dropped
+        // this loop: the pieces were still cut out of the centred HUD below and shown nowhere, so
+        // a race at 1920x1200 had lost its position, lap time, maps and dashboard.
+        for (uint i = 0u; i < count; ++i) {
+            const HudWidget w = layout_.widgets[i];
+            if (inside(uv, w.dst)) {
+                hud_uv = w.src.xy + (uv - w.dst.xy) / w.dst.zw * w.src.zw;
+                shown = true;
+                break;
+            }
+        }
         if (menu_bar_hud && uv.x >= pp.hud_x0 && uv.x <= pp.hud_x1) {
             const float band = pp.hud_y1 - pp.hud_y0;
             const float cut = 80.0 / 1080.0 * band;
