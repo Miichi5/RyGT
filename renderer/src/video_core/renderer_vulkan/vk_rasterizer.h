@@ -254,11 +254,13 @@ public:
     /// one stored for its identity tag when its registers and descriptors are as then, else
     /// SelectPipelineAhead (and that is stored). written: what of the registers was written since
     /// the last call (cleared here).
-    SelectedPipelinePtr SelectSeenAhead(u64 tag, AmdGpu::SeenRegs& written);
+    /// `indirect` (PERF-SGT-551): of an indirect draw, which is known by its registers and these alone.
+    SelectedPipelinePtr SelectSeenAhead(u64 tag, AmdGpu::SeenRegs& written, const DrawIndirectParams* indirect = nullptr);
     static bool SeenSelectOn();
     /// PERF-SGT-484, 485 (SHADGT_SEEN_PLAN): 0 off; 1 (the default) on; 2 on and off in turns of 16
     /// frames. And the parts of it that are on (AmdGpu::SeenLean).
     static u32 SeenPlanMode();
+    static bool SeesIndirect(); ///< PERF-SGT-551: indirect draws use the table too (SHADGT_SEEN_INDIRECT=0: off)
     static u32 SeenPlanParts();
     /// PERF-SGT-484: a line's figures of the seen draws' check since the last one (command thread).
     struct SeenPlanStats {

@@ -441,6 +441,13 @@ private:
                 }
             }
             void return_void() {}
+            // PERF-SGT-554: a command buffer's state (some 3 KB) was a heap allocation, each of hundreds a frame.
+            static void* operator new(size_t size) {
+                return Common::RecyclingPool::Allocate(size);
+            }
+            static void operator delete(void* block, size_t size) {
+                Common::RecyclingPool::Free(block, size);
+            }
             struct empty {};
             std::suspend_always yield_value(empty&&) {
                 return {};
@@ -876,9 +883,11 @@ private:
         std::vector<u32> dcb_buffer;
         std::vector<u32> ccb_buffer;
         std::queue<Task::Handle> submits{};
+        /// PERF-SGT-554: how many of them there are, added behind the submission, and the one being decoded (command thread only). Each
+        /// yield goes on to the next queue: with a lock and an unlock for every one of them, empty or not, 0.5 ms a GT7 race frame.
+        std::atomic<u32> queued{};
+        Task::Handle decoding{};
         ComputeProgram cs_state{};
-        std::atomic<u32> pending{}; // Compute submissions awaiting decode.
-        u32 parked{}; // Accessed only by the command thread.
         /// PERF-GTS-383: the nested command buffers of the submission being decoded, outermost
         /// first (command thread only). The last one not finished is the one to resume.
         std::vector<Task::Handle> nest;
@@ -889,11 +898,12 @@ private:
     /// orders work since its last dispatch (see OrdersDispatches in liverpool.cpp).
     std::array<bool, 64> guest_synced{};
     std::atomic<u32> num_mapped_queues{1u}; // GFX is always available.
-    bool ComputeQueueRunnable() const {
+    /// Whether a compute queue has something to decode, one that waits for a label included: it looks at it again then. (PERF-SGT-554:
+    /// submissions were counted twice and taken off once, so this was always true after the first.)
+    bool ComputeQueued() const {
         const u32 count = num_mapped_queues.load(std::memory_order_acquire);
         for (u32 q = 1; q < count; ++q) {
-            const auto& queue = mapped_queues[q];
-            if (!queue.parked && queue.pending.load(std::memory_order_relaxed)) return true;
+            if (mapped_queues[q].queued.load(std::memory_order_acquire) != 0) return true;
         }
         return false;
     }

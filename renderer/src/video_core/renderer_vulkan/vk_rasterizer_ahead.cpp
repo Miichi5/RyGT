@@ -891,6 +891,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectPipelineAhead(
         snapshot = std::make_unique<SelectedPipeline>();
     }
     SelectedPipeline& selected = *snapshot;
+    selected.present = SelectedPipeline::AllStages; // PERF-SGT-553: not said until NoteContents
     selected.is_compute = false;
     selected.compute = nullptr;
     selected.is_quad_list = quad_list;
@@ -1137,6 +1138,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectComputePipelineAhead() {
         snapshot = std::make_unique<SelectedPipeline>();
     }
     SelectedPipeline& selected = *snapshot;
+    selected.present = SelectedPipeline::AllStages; // PERF-SGT-553: not said until NoteContents
     selected.pipeline = nullptr;
     selected.indirect = false;
     selected.is_compute = true;

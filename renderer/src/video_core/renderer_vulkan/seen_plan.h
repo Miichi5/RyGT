@@ -18,6 +18,7 @@
 #include <intrin.h>
 #include <xxhash.h>
 
+#include "common/prefetch.h"
 #include "common/types.h"
 #include "shader_recompiler/ir/passes/srt_walk.h"
 #include "shader_recompiler/resource.h"
@@ -76,6 +77,9 @@ public:
         const auto put = [&](List list, std::initializer_list<u32> words) {
             for (const u32 word : words) lists[list].push_back(static_cast<u16>(word));
         };
+        // PERF-SGT-553: what is read of the tables whose addresses are in the registers: first and last word.
+        std::vector<std::array<u32, 3>> asked;
+        const auto ask = [&](u32 reg, u32 word, u32 count) { asked.push_back({reg, word, word + count - 1}); };
         // The walk: every flattened word past the registers once, in order.
         u32 next = Registers;
         if (stage.walk) {
@@ -85,6 +89,7 @@ public:
                 const auto& table = walk.tables[t];
                 if (table.from >= t || (table.from == 0 && table.dword + 1u >= stage.user_dwords)) return {};
                 put(Tables, {table.from, table.dword});
+                if (table.from != 0 && walk.tables[table.from].from == 0) ask(walk.tables[table.from].dword, table.dword, 2);
             }
             for (size_t i = 0; i < walk.reads.size();) {
                 const auto first = walk.reads[i];
@@ -95,6 +100,7 @@ public:
                 }
                 if (first.to != next || first.table == 0 || first.table >= walk.tables.size()) return {};
                 next += run;
+                if (walk.tables[first.table].from == 0) ask(walk.tables[first.table].dword, first.dword, run);
                 // In pieces of 8, 4, 2 and 1 words; the last of a size overlaps the one before it.
                 const u32 size = run >= 8 ? 8 : run >= 4 ? 4 : run >= 2 ? 2 : 1;
                 const List list = size == 8 ? Eights : size == 4 ? Fours : size == 2 ? Twos : Ones;
@@ -184,6 +190,13 @@ public:
         for (const auto& attribute : stage.attributes) {
             if (attribute.sgpr + 1u >= stage.user_dwords) return {};
             put(Attributes, {attribute.sgpr, attribute.dword});
+            ask(attribute.sgpr, attribute.dword, 4);
+        }
+        std::ranges::sort(asked);
+        for (size_t i = 0; i < asked.size();) {
+            auto [reg, first, last] = asked[i++];
+            for (; i < asked.size() && asked[i][0] == reg && asked[i][1] <= last + 16; ++i) last = std::max(last, asked[i][2]);
+            put(Asks, {reg, first, last});
         }
         bool in_a_row = !stage.attributes.empty() && stage.attributes.size() <= MaxVertexRun;
         for (size_t i = 1; in_a_row && i < stage.attributes.size(); ++i) {
@@ -256,6 +269,21 @@ public:
 #else
 #define RYTY_NOTE_READ(table, words, count) ((void)0)
 #endif
+
+    /// PERF-SGT-553: asks for the lines Walk and Key will read of the tables whose addresses are in these registers. Any registers will do.
+    void Ask(const u32* user_data) const {
+        EachAsked(user_data, [](u64 line) { Common::FetchRead(reinterpret_cast<const void*>(line)); });
+    }
+    template <typename Line>
+    void EachAsked(const u32* user_data, Line&& of) const {
+        const u16* at = Words() + words - size_t(counts[Asks]) * 3;
+        for (u32 i = counts[Asks]; i != 0; --i, at += 3) {
+            const u64 table = Pair(user_data + at[0]) & 0xFFFFFFFFFFFFull;
+            for (u64 line = (table + at[1] * 4ull) & ~63ull, last = table + at[2] * 4ull; line <= last; line += 64) {
+                of(line);
+            }
+        }
+    }
 
     /// Fills flat[16, FlatDwords()) as the generated walker does. Reads guest memory: in a guarded read.
     void Walk(const u32* user_data, u32* flat) const {
@@ -371,7 +399,7 @@ public:
         return vertex_run;
     }
     const u32* VertexTable(const u32* user_data) const {
-        const u16* const at = Words() + words - size_t(counts[Attributes]) * 2; // the last list
+        const u16* const at = Words() + words - size_t(counts[Asks]) * 3 - size_t(counts[Attributes]) * 2; // the last list but one
         return reinterpret_cast<const u32*>(Pair(user_data + at[0]) & 0xFFFFFFFFFFFFull) + at[1];
     }
 
@@ -404,9 +432,10 @@ private:
         LevelSamplers, ///< an S#'s place and that of the T# word that says how many levels there are
         Levels,        ///< that word's place, for an S# the program holds itself
         Attributes,    ///< the register of the table's address, the word there
+        Asks,          ///< PERF-SGT-553: a register of a table's address, the first and the last word read there
         Lists
     };
-    static constexpr std::array<u32, Lists> EntryWords{2, 3, 3, 3, 3, 1, 2, 12, 3, 3, 1, 2, 1, 2};
+    static constexpr std::array<u32, Lists> EntryWords{2, 3, 3, 3, 3, 1, 2, 12, 3, 3, 1, 2, 1, 2, 3};
     static constexpr u32 NoPicture = 0xFFFF;
     static constexpr u32 NoPlace = 0xFFFF; ///< (past every flattened word: FlatDwords() is no more than that)
 
@@ -468,7 +497,12 @@ private:
         const u64 w0 = Pair(words), w1 = Pair(words + 2), w2 = Pair(words + 4), w3 = Pair(words + 6);
         const u64 mask = Checked ? u64{0} - (w1 >> 63) : ~u64{0}; // the type's top bit: set for a T#
         key = FoldWords(key, ((w0 & ~Base) | u64((w0 & Base) != 0)) & mask, w1 & mask);
-        return FoldWords(key, w2 & mask, w3 & mask);
+        // PERF-SGT-551: how many layers, not which: no variant of a shader is chosen by that (StageSpecialization::PackInputs), and
+        // each of GT7's trees reads another layer of one array, some 80 draws a race frame.
+        constexpr u64 Layer = 0x1FFF;
+        const u64 first = w2 >> 32 & Layer, last = w2 >> 45 & Layer;
+        const u64 layers = (w2 & ~(Layer << 32 | Layer << 45)) | ((last - first) & Layer) << 45;
+        return FoldWords(key, layers & mask, w3 & mask);
     }
     static u64 FoldSampler(u64 key, const u32* words, u64 levels) {
         return FoldWords(FoldWords(key, levels, 3), Pair(words), Pair(words + 2));

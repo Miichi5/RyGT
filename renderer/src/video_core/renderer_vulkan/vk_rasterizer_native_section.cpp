@@ -497,6 +497,8 @@ void NativeRenderer::CloseSection(u32 draws, u32 helpers) {
         c.stream_now = own;
     }
     Splice(); // the section
+    // FIX-SGT-561: MakeRegion makes a region anew even for a range it covers already, and the old one stays until the flush: wish by wish
+    // that filled a card of 8 GB. So once for all wishes that meet, and only for what no region covers.
     std::vector<std::pair<VAddr, VAddr>> region_wishes;
     for (SectionPart* const part : parts) {
         for (const auto& [address, size] : part->region_wishes) {

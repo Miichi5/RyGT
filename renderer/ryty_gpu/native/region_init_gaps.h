@@ -84,6 +84,7 @@ inline std::vector<RegionInitRange> RegionInitGaps(
     if (cursor < end) gaps.push_back({cursor,end});
     return gaps;
 }
+// FIX-SGT-561: page-aligned ranges, sorted, those that overlap or touch joined as long as the whole stays within max_size.
 inline void CoalesceRegionWishes(std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges,
                                  std::uint64_t max_size) {
     if (ranges.size() <= 1) return;

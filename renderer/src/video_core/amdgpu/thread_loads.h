@@ -20,7 +20,7 @@ namespace AmdGpu {
 /// Waiting in a loop counts as work. One thread, which asks once a turn.
 class ThreadLoads {
 public:
-    static constexpr u32 MaxArms = 4;
+    static constexpr u32 MaxArms = 8;
     /// Ticks waited so far, by place: three of the command thread, five of the recorders, two of the Vulkan thread.
     using Waits = std::array<u64, 10>;
     static constexpr std::array<const char*, 10> WaitNames{

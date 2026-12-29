@@ -33,6 +33,7 @@
 #include "common/logging/log.h"
 #include "common/native_thread_priority.h"
 #include "common/perf_monitor.h"
+#include "common/prefetch.h"
 #include "common/recorder_mutex.h"
 #include "common/recorders_switch.h"
 #include "common/sampling_profiler.h"
@@ -117,8 +118,8 @@ extern bool read_ahead_in_turns;
 struct Liverpool::Sections {
     static constexpr u32 Slots = 16;
     static constexpr u32 HeadDraws = 4; ///< of a pass the main recorder records first: clears and targets are settled then
-    static constexpr u32 LongRun = 32;  ///< so many in a row: it is a long pass
-    static constexpr u32 WorthIt = 48;  ///< or it had so many the last time
+    u32 long_run = 32; ///< so many in a row: it is a long pass
+    u32 worth_it = 48; ///< or it had so many the last time
     static constexpr u32 Stop = u32{1} << 31;
     static constexpr u64 MostBehind = 256; ///< jobs of other queues behind an open section: the pipe must never fill up with them
 
@@ -196,6 +197,7 @@ struct Liverpool::Sections {
     u32 lead{512};
     u32 lead_alone{}; ///< of one recorder, in its turns
     KeepClose keep;
+    std::vector<u32> next_delta; ///< PERF-SGT-554: the next draw's
     FrameTurns turns{2, 16};
     TurnPairs pairs{16};
 #ifdef _WIN32
@@ -400,7 +402,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         return JobsWithinReach();
     });
     SectionDraw job;
-    job.delta = delta_recycler.Take();
+    job.delta = s.next_delta.capacity() != 0 ? std::move(s.next_delta) : delta_recycler.Take();
     job.delta.clear();
     job.sequence = read_ahead_states ? read_ahead_states->NextDrawSequence() : 0;
     if (plan_mode != 0) { // before the marks are taken, and before the main recorder's come in
@@ -416,7 +418,9 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
                                                 .instance_sgpr_offset = indirect->instance,
                                                 .tessellate_quads = true,
                                                 .is_indirect = true};
-        job.selected = rasterizer->SelectPipelineAhead(&params);
+        seen_regs.frame = u32(frames_decoded);
+        job.selected = seen_select && Vulkan::Rasterizer::SeesIndirect() ? rasterizer->SelectSeenAhead(0, seen_regs, &params) // PERF-SGT-551
+                                                                         : rasterizer->SelectPipelineAhead(&params);
     }
     // (Memory was read: a fault may have ended the section. It is looked at only from here on.)
     const auto* const pipeline = job.selected ? job.selected->pipeline : nullptr;
@@ -443,7 +447,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         }
         ++s.pass_draws;
         if (!s.open && s.run >= Sections::HeadDraws &&
-            (std::max(s.run, s.pass_draws) >= Sections::LongRun || s.lengths[s.pass_key] >= Sections::WorthIt)) {
+            (std::max(s.run, s.pass_draws) >= s.long_run || s.lengths[s.pass_key] >= s.worth_it)) {
             OpenSection();
         }
         ++s.run;
@@ -467,6 +471,10 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         PushOrdinary(std::move(job));
     }
     TakeBackDraws(4);
+    // PERF-SGT-554: the next draw's registers go where a recorder has just read, or read a long time ago: asked for a draw ahead.
+    if (s.next_delta = delta_recycler.Take(); s.next_delta.capacity() != 0 SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::NextBefore))) {
+        for (size_t at = 0; at < 320; at += 64) Common::FetchWrite(reinterpret_cast<const char*>(s.next_delta.data()) + at);
+    }
     if (read_ahead_states) OfferDrawState(sequence, pipeline != nullptr);
     ReportDrawPipe();
 }
@@ -596,6 +604,7 @@ void Liverpool::TakeBackDraws(u32 most) {
         auto* const chunk = slot.taken_chunks < slot.section.Chunks() ? slot.section.IfThrough(slot.taken_chunks) : nullptr;
         if (!chunk) return;
         for (; most != 0 && slot.taken_jobs < chunk->count; --most) GiveBack(chunk->jobs[slot.taken_jobs++]);
+        for (u32 i = slot.taken_jobs; i < std::min(slot.taken_jobs + 4, chunk->count); ++i) Common::FetchWrite(chunk->jobs[i].selected.get()); // the next time's
         if (slot.taken_jobs == chunk->count) {
             ++slot.taken_chunks;
             slot.taken_jobs = 0;
@@ -1092,6 +1101,14 @@ void Liverpool::SectionFrame() {
     s.together = together;
     const bool on = together > 1;
     if (lead.count < 2) lead.now = on && s.lead_alone != 0 ? std::max(s.lead / 2, s.lead_alone) : s.lead_alone; // PERF-SGT-549
+#ifdef RYGT_SLOW_TURNS
+    if (s.slow_turns) { // DIAG-SGT-531: numbers that were never compared
+        const bool shorter = SlowTurns::Is(SlowTurns::ShorterPasses), further = SlowTurns::Is(SlowTurns::Further);
+        s.long_run = shorter ? 16 : 32, s.worth_it = shorter ? 24 : 48;
+        s.lead = further ? 768 : 512;
+        lead.now = SlowTurns::Is(SlowTurns::FewerJobs) ? 128 : s.lead / 2;
+    }
+#endif
     if (on != s.on) {
         EndSection(SectionCut::Turn);
         if (on) {
@@ -1121,7 +1138,7 @@ void Liverpool::SectionFrame() {
             const auto pairs = s.pairs.Take();
             const auto& one = (*arms)[0];
 #ifdef RYGT_SLOW_TURNS
-            for (u32 i = 1; s.slow_turns && SlowTurns::Only() == 0 && i < SlowTurns::Turns(); ++i) {
+            for (u32 i = 1; s.slow_turns && SlowTurns::Only().count == 0 && i < SlowTurns::Turns(); ++i) {
                 const double frames = double(std::max<u64>((*arms)[i].frames * 16 / 13, 1)), added = double(SlowTurns::g_added[i].exchange(0));
                 LOG_WARNING(Render, "DIAG-SGT-531 {}: {:.3f} {} a picture", SlowTurns::Names[i], i == SlowTurns::Card ? added / frames : added / TicksAUs() / 1000 / frames,
                             i == SlowTurns::Card ? "fills" : "ms");

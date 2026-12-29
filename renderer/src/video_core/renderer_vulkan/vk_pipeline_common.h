@@ -64,9 +64,13 @@ public:
     virtual ~Pipeline();
 
     void NoteRetentionUse(std::chrono::steady_clock::time_point now) const {
-        retention_use.store(now.time_since_epoch().count(), std::memory_order_relaxed);
+        // (PERF-SGT-553: the line is the recorders' as well; `now` stays the same for 64 draws.)
+        if (const auto count = now.time_since_epoch().count(); retention_use.load(std::memory_order_relaxed) != count) retention_use.store(count, std::memory_order_relaxed);
     }
 
+    const void* RetentionUseAt() const noexcept { ///< for a prefetch
+        return &retention_use;
+    }
     std::chrono::steady_clock::time_point LastRetentionUse() const {
         return std::chrono::steady_clock::time_point{std::chrono::steady_clock::duration{
             retention_use.load(std::memory_order_relaxed)}};

@@ -364,13 +364,14 @@ private:
     std::vector<Work> queue;
     // PERF-050
     std::deque<Work> urgent;
-    std::atomic<bool> has_urgent{};
+    /// PERF-SGT-555: read by the command thread at each packet, hardly ever written: not on a line the recorder writes at each job.
+    alignas(64) std::atomic<bool> has_urgent{};
     struct FastJob {
         Work run;
         u64 after;
     };
     void RunFast();
-    std::deque<FastJob> fast; // PERF-GT7-398
+    alignas(64) std::deque<FastJob> fast; // PERF-GT7-398
     std::atomic<u64> fast_after{~u64{0}}; ///< the first one's `after`; ~0: none
     u64 fast_pushed{};
     u64 fast_finished{};

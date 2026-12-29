@@ -189,7 +189,7 @@ TEST(StableRegionBindings, RegionGrowingToTheFrontGetsRoomThere) { // PERF-GT7-8
     EXPECT_EQ(grow(regions, At + M - 0x1000, At + M + 0x1000, 0), At);
 }
 
-TEST(StableRegionBindings, CoalesceRegionWishesMergesOverlappingAndRespectsMaxSize) {
+TEST(StableRegionBindings, CoalesceRegionWishesMergesOverlappingAndRespectsMaxSize) { // FIX-SGT-561
     constexpr std::uint64_t K = 1024, G = 1ull << 30;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> wishes{
         {100 * K, 112 * K},

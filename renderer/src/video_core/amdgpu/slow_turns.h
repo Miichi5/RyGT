@@ -17,8 +17,8 @@
 
 namespace AmdGpu::SlowTurns {
 
-enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before"};
+enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, SmallBefore, ShorterPasses, FewerJobs, Further, NextBefore, Count };
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "without the last two changes"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -32,18 +32,33 @@ inline u32 Asked() {
     return us;
 }
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
-/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535.
-inline u32 Only() {
-    static const u32 only = [] {
-        const char* const env = std::getenv("RYTY_SLOW_ONLY");
-        return env ? std::min(u32(std::strtoul(env, nullptr, 10)), u32(Count) - 1) : 0u;
+/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 535, 550 and 551. Numbers that were
+/// never compared: 9: a pass is long from 16 draws, not 32 (24 the last time, not 48); 10: 128 jobs ahead outside of long passes, not 256;
+/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554. Several, "8,9,11": each in its turn.
+struct Chosen {
+    std::array<u32, 7> of{};
+    u32 count = 0;
+};
+inline const Chosen& Only() {
+    static const Chosen only = [] {
+        Chosen chosen;
+        for (const char* at = std::getenv("RYTY_SLOW_ONLY"); at && *at && chosen.count < chosen.of.size();) {
+            char* end = nullptr;
+            const u32 stage = u32(std::strtoul(at, &end, 10));
+            if (end == at) break;
+            if (stage != 0 && stage < Count) chosen.of[chosen.count++] = stage;
+            at = *end == ',' ? end + 1 : "";
+        }
+        return chosen;
     }();
     return only;
 }
-inline u32 Turns() { return Only() != 0 ? 2 : u32(Slowed); }
+inline u32 Turns() { return Only().count != 0 ? Only().count + 1 : u32(Slowed); }
+inline bool Is(Stage stage) { return g_stage.load(std::memory_order_relaxed) == stage; }
 inline bool SeenAsBefore() { return g_stage.load(std::memory_order_relaxed) == SeenBefore; }
-inline bool JobsAsBefore() { return g_stage.load(std::memory_order_relaxed) == JobsBefore; }
-inline u32 StageOf(u32 arm) { return arm != 0 && Only() != 0 ? Only() : arm; }
+inline bool JobsAsBefore() { return Is(JobsBefore) || Is(SmallBefore); }
+inline bool SmallAsBefore() { return g_stage.load(std::memory_order_relaxed) == SmallBefore; }
+inline u32 StageOf(u32 arm) { return arm != 0 && Only().count != 0 ? Only().of[arm - 1] : arm; }
 /// `units` of the stage's work are about to be done: its share of the time, going by how many a picture has. Its own thread's.
 [[gnu::noinline]] inline void Take(Stage stage, u32 units = 1) noexcept {
     struct Seen {
@@ -76,6 +91,10 @@ inline bool TakeCard() noexcept {
 
 } // namespace AmdGpu::SlowTurns
 #define SLOW_TURN(...) ::AmdGpu::SlowTurns::Take(::AmdGpu::SlowTurns::__VA_ARGS__)
+#define SLOW_TURN_AND(...) && (__VA_ARGS__)
+#define SLOW_TURN_OR(...) || (__VA_ARGS__)
 #else
 #define SLOW_TURN(...) ((void)0)
+#define SLOW_TURN_AND(...)
+#define SLOW_TURN_OR(...)
 #endif

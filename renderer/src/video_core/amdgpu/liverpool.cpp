@@ -53,6 +53,7 @@
 
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_rewind.h"
 #include "video_core/amdgpu/pm4_type0.h"
@@ -1584,7 +1585,9 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
             .tessellate_quads = true,
             .is_indirect = true,
         };
-        selected = rasterizer->SelectPipelineAhead(&params, repeats, pipeline_state);
+        seen_regs.frame = u32(frames_decoded);
+        selected = seen_select && Vulkan::Rasterizer::SeesIndirect() ? rasterizer->SelectSeenAhead(0, seen_regs, &params) // PERF-SGT-551
+                                                                     : rasterizer->SelectPipelineAhead(&params, repeats, pipeline_state);
         indirect_selected = selected != nullptr;
     }
 #ifdef RYTY_GPU
@@ -2441,6 +2444,8 @@ void Liverpool::Process(std::stop_token stoken) {
     Common::GuestClock::MarkGpuCommandThread(); // FIX-044
     Common::SamplingProfiler::RegisterCurrentThread("GpuCommandProcessor"); // DIAG-048
     gpu_id = std::this_thread::get_id();
+    Common::RecyclingPool::KeepOwn(); // PERF-SGT-555
+    delta_recycler.Own();
 #ifdef __linux__
     gpu_tid = gettid();
 #endif
@@ -2505,14 +2510,18 @@ void Liverpool::Process(std::stop_token stoken) {
 
             auto& queue = mapped_queues[curr_qid];
 
-            Task::Handle task{};
-            {
+#ifdef RYGT_SLOW_TURNS
+            if (SlowTurns::Is(SlowTurns::NextBefore)) { // DIAG-SGT-531: a lock for each, as it was
                 std::scoped_lock lock{queue.m_access};
-                if (queue.submits.empty()) {
-                    continue;
-                }
-                task = queue.submits.front();
+                if (queue.submits.empty()) continue;
             }
+#endif
+            if (!queue.decoding) { // PERF-SGT-554: only this thread takes them out
+                if (queue.queued.load(std::memory_order_acquire) == 0) continue;
+                std::scoped_lock lock{queue.m_access};
+                queue.decoding = queue.submits.front();
+            }
+            const Task::Handle task = queue.decoding;
             const u64 resumed = __rdtsc();
             if (queue.nest.empty()) {
                 task.resume();
@@ -2543,8 +2552,9 @@ void Liverpool::Process(std::stop_token stoken) {
                 {
                     std::scoped_lock lock{queue.m_access};
                     queue.submits.pop();
-                    if (curr_qid != GfxQueueId) queue.pending.fetch_sub(1, std::memory_order_relaxed);
                 }
+                queue.decoding = {};
+                queue.queued.fetch_sub(1, std::memory_order_relaxed);
                 RYTY_JOURNAL(Decoded(u32(curr_qid))); // DIAG-SGT-522
                 --num_tasks;
                 if (g_end_at_decode && num_tasks == 0 && num_commands == 0) { // PERF-GT7-395
@@ -2975,7 +2985,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     while (!dcb.empty()) {
         ProcessCommands();
 
-        // PERF-GT7-052: let runnable compute submissions decode between graphics packets.
+        // PERF-GT7-052: let compute submissions decode between graphics packets.
         static constinit Common::ReadOnce<u32> yield_packets_once;
         const u32 yield_packets = yield_packets_once([] {
             const char* env = std::getenv("SHADGT_GFX_YIELD_PACKETS");
@@ -2983,7 +2993,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         });
         if (yield_packets && ++gfx_packets_since_yield >= yield_packets) {
             gfx_packets_since_yield = 0;
-            if (ComputeQueueRunnable()) YIELD_GFX();
+            if (ComputeQueued() SLOW_TURN_OR(SlowTurns::Is(SlowTurns::NextBefore))) YIELD_GFX();
         }
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
@@ -4611,12 +4621,6 @@ bool Liverpool::ScanAheadForPipelines(const std::function<bool(const Regs&)>& on
     return !scan_finished;
 }
 
-struct ComputeParkedScope {
-    u32& parked;
-    explicit ComputeParkedScope(u32& value) : parked{value} { ++parked; }
-    ~ComputeParkedScope() { --parked; }
-};
-
 /// PERF-GT7-723 (SHADGT_VR_RAIN_LANE=0 off): in the rain a job of GT7 spins until the card has counted the living drops
 /// (program 27914ee1), and the frame's drawing starts only after it. The simulation shares its queue with work for the
 /// graphics and stood behind all of it: recorded 2 ms after the submit, answered 3.5 ms after that. The drops on the
@@ -4865,7 +4869,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const PM4CmdRewind* rewind = reinterpret_cast<const PM4CmdRewind*>(header);
             const auto wait_start = FrontendWaitNow();
             const bool waited = !rewind->Valid();
-            ComputeParkedScope parked{mapped_queues[vqid + 1].parked};
             while (!rewind->Valid()) {
                 YIELD_ASC(vqid);
             }
@@ -5034,7 +5037,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                     SyncRecorder("mem semaphore");
                 }
                 const bool waited = !mem_semaphore->Signaled();
-                ComputeParkedScope parked{mapped_queues[vqid + 1].parked};
                 while (!mem_semaphore->Signaled()) {
                     YIELD_ASC(vqid);
                 }
@@ -5052,7 +5054,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
             RYTY_JOURNAL(Wait(vqid + 1, *wait_reg_mem)); // DIAG-SGT-522
             const auto wait_start = FrontendWaitNow();
-            ComputeParkedScope parked{mapped_queues[vqid + 1].parked};
             // PERF-048: as for graphics waits, the other queues decode first.
             bool yielded = false;
             for (u32 turn = 0; draw_pipe && WaitTurnsEnabled() && turn < 4 &&
@@ -5710,6 +5711,7 @@ void Liverpool::SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb) {
     {
         std::scoped_lock lock{queue.m_access};
         queue.submits.emplace(task.handle);
+        queue.queued.fetch_add(1, std::memory_order_release);
     }
 
     std::scoped_lock lk{submit_mutex};
@@ -5728,9 +5730,8 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
     const auto& task = ProcessCompute(acb, vqid);
     {
         std::scoped_lock lock{queue.m_access};
-        queue.pending.fetch_add(1, std::memory_order_relaxed);
         queue.submits.emplace(task.handle);
-        queue.pending.fetch_add(1, std::memory_order_relaxed);
+        queue.queued.fetch_add(1, std::memory_order_release);
     }
 
     std::scoped_lock lk{submit_mutex};
