@@ -421,6 +421,7 @@ RYGT_SWITCH_EXPORT const char* const RyGT_SwitchDescriptions[] = {
     "RYGTSW1|SHADGT_FLAT_PREFETCH|flag|Native recorder & sync|on|0 = off|Prefetches each stage's shader user data into cache before binding buffers (PERF-GT7-122); 0 turns it off.",
     "RYGTSW1|SHADGT_GFX_YIELD_PACKETS|int|Native recorder & sync|32|graphics packets between yields; 0 = never yield|Lets compute submissions decode after every N graphics packets (PERF-GT7-052); 0 never yields.",
     "RYGTSW1|SHADGT_INDIRECT_AHEAD|flag|Native recorder & sync|on|0 = off|Selects indirect draws' pipelines ahead on the command thread too (PERF-GT7-031); 0 lets the recorder select them as before.",
+    "RYGTSW1|SHADGT_VERTEX_VIEW_RECORDS|flag|Native recorder & sync|on|0 = off|Allows VertexRecords to cache unmirrored DirectMemory view sources after MirrorBuffer's grace window; 0 off.",
     "RYGTSW1|SHADGT_LOOKUP_SPIN|flag|Native recorder & sync|on|0 = off|The pipeline cache's lookup lock spins about 20 us before it sleeps, on the command thread and on threads that prepare draws (PERF-SGT-030); 0 sleeps at once as before.",
     "RYGTSW1|SHADGT_PICTURE_PREFETCH|flag|Native recorder & sync|on|0 = off|At a prepared draw's commit the recorder asks for the records of the pictures it samples ahead of checking them (PERF-GTS-381); 0 off.",
     "RYGTSW1|SHADGT_RECORDER_LOCK|flag|Native recorder & sync|on|0 = off|The recorder takes the native renderer's lock without a locked instruction; other threads pay for it (PERF-GT7-722).",

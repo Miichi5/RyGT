@@ -592,9 +592,9 @@ void NativeRenderer::RecordIndexBuffer(const VertexIndexState& v) {
 // indices resolve to is kept, in a record a draw finds by the V#s' bytes and reads in the order of
 // the frame before; a match looks up no buffer, builds no layout and compares no arrays of them.
 u64 NativeRenderer::VertexCut() const {
-    // As a buffer memo's cut (BindBuffers, by range), without the imported views: a record binds
-    // from regions and mirrors only.
+    // As a buffer memo's cut (BindBuffers, by range), plus imported views for cached DirectMemory views.
     return PerFrameEnd() + (1 + unmap_generation.load(std::memory_order_acquire) +
+                            VideoCore::DirectMemory::ImportedViewEpoch() +
                             (buffer_hard_generation << 32)) *
                                0x9E3779B97F4A7C15ull;
 }
@@ -611,9 +611,37 @@ bool NativeRenderer::OwnsSource(VertexSource& source) {
         source.owner = region;
         return is(*region);
     }
-    Mirror* const mirror = MirrorHolding(begin, size);
-    source.owner = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(mirror) | 1);
-    return mirror && is(*mirror);
+    if (Mirror* const mirror = MirrorHolding(begin, size)) {
+        source.owner = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(mirror) | 1);
+        return is(*mirror);
+    }
+    // (SHADGT_VERTEX_VIEW_RECORDS=0: off): allow read-only vertex/index sources
+    // backed by an imported DirectMemory view (owner == nullptr) when no region or mirror overlaps
+    // the hull. Any new region/mirror over [begin, begin + size) bumps buffer_generation +
+    // StampBuffers; any imported view change bumps ImportedViewEpoch() in VertexCut().
+    static constinit Common::ReadOnce<bool> view_records_once;
+    const bool view_records = view_records_once([] {
+        const char* v = std::getenv("SHADGT_VERTEX_VIEW_RECORDS");
+        return !(v && v[0] == '0');
+    });
+    if (view_records) {
+        const size_t i = size_t(std::upper_bound(mirror_begins.begin(), mirror_begins.end(), begin) -
+                                mirror_begins.begin());
+        const bool mirror_over = (i != 0 && mirror_ends[i - 1] > begin) ||
+                                 (i < mirror_begins.size() && mirror_begins[i] < begin + size);
+        if (!mirror_over) {
+            auto* const direct = r.buffer_cache.GetDirectMemory();
+            const auto found = direct ? direct->FindBuffer(begin, size) : std::nullopt;
+            if (found && found->first && found->first->Handle() == source.buffer &&
+                begin - found->second == source.zero &&
+                found->second + size <= found->first->SizeBytes()) {
+                source.owner = nullptr;
+                return true;
+            }
+        }
+    }
+    source.owner = nullptr;
+    return false;
 }
 
 const AmdGpu::Buffer* NativeRenderer::RawVertexSharps() {
@@ -812,9 +840,13 @@ const NativeRenderer::VertexRecord* NativeRenderer::FindVertexRecord(
                 return no(Native::MemoVertexPending);
             }
             if (mirror->used_frame != frame) mirror->used_frame = frame;
-        } else if (Region* const region = source.RegionOf(); !region->dirty_pages.empty() || (region->HeldOver(source.Begin(), source.hull_size) && held(region, i))) { // PERF-GT7-720
-            return no(Native::MemoVertexPending);
+        } else if (Region* const region = source.RegionOf()) {
+            if (!region->dirty_pages.empty() ||
+                (region->HeldOver(source.Begin(), source.hull_size) && held(region, i))) { // PERF-GT7-720
+                return no(Native::MemoVertexPending);
+            }
         }
+        // owner == nullptr denotes an imported DirectMemory view (no dirty pages).
     }
     each_range([&](u32, VAddr begin, u64 size) { NoteGraphicsUse(begin, size); }); // PERF-GT7-888; 880's notes were made with the record, and stay
     // It does: the addresses to bind and the indices.
@@ -969,6 +1001,7 @@ void NativeRenderer::MakeVertexRecord(const GraphicsPipeline& pipeline, const Ve
         }
         made.index_source = u8(source);
     }
+    bool has_view_source = false;
     for (u32 i = 0; i < made.sources; ++i) {
         // GT7's per-frame memory and the listed ranges are read in place or from a region by turns
         // (FIX-GTS-520), and hold new data each frame; a range read in place has no owner, and may
@@ -981,6 +1014,18 @@ void NativeRenderer::MakeVertexRecord(const GraphicsPipeline& pipeline, const Ve
             refuse(Native::MemoVertexInPlace);
             return;
         }
+        has_view_source |= made.source[i].owner == nullptr;
+    }
+    // before caching an imported DirectMemory view in VertexRecords, let MirrorBuffer
+    // observe the draw across 3 frames so promotable static meshes still become VRAM mirrors first.
+    if (has_view_source) {
+        auto& refused = c.refused[c.mixed & (c.refused.size() - 1)];
+        if (refused.mixed != c.mixed || refused.until == 0) {
+            Native::MemoCount(Native::MemoVertexInPlace);
+            refused = {c.mixed, frame + 3};
+            return;
+        }
+        refused = {};
     }
     made.layout = VertexLayoutNumber(v);
     if (made.layout == 0) {
