@@ -93,7 +93,10 @@ bool NativeRenderer::SmoothsMirror() const noexcept {
 }
 
 const char* NativeRenderer::WhyNoSections() const {
-    if (r.instance.GetVendorID() != 0x10DE) return "the card is not NVIDIA's";
+    // allow AMD GPUs alongside NVIDIA (CPU-side CommandRing recording is vendor-agnostic).
+    if (r.instance.GetVendorID() != 0x10DE && r.instance.GetVendorID() != 0x1002) {
+        return "the card is neither NVIDIA's nor AMD's";
+    }
     if (!r.scheduler.CommandThreadRing()) return "there is no Vulkan command thread";
     if (r.scheduler.LaneRing()) return "SHADGT_VR_LANE_RING";
     if (ParallelRecordingRequested()) return "SHADGT_PARALLEL_RECORDING";
