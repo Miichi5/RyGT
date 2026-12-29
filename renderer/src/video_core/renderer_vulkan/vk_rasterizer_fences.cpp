@@ -57,13 +57,16 @@ void NoteHeldLabelAbFlip() {
         if (last_ns != 0) {
             const double ms = double(now_ns - last_ns) / 1e6;
             average_ms = average_ms == 0.0 ? ms : average_ms * 0.75 + ms * 0.25;
+            const double gpu_lag_ms = HeldLabelGpuLagMs(now_ns);
             const bool slow = g_held_slow_frames.load(std::memory_order_relaxed);
-            if (slow != (slow ? average_ms > 33.0 : average_ms > 50.0)) {
-                g_held_slow_frames.store(!slow, std::memory_order_relaxed);
+            const bool want = HeldLabelShouldFlush(slow, average_ms, gpu_lag_ms);
+            if (slow != want) {
+                g_held_slow_frames.store(want, std::memory_order_relaxed);
                 static u32 logged = 0;
                 if (logged++ < 20) {
-                    LOG_INFO(Render_Vulkan, "FIX-SGT-273: held fences {} (frames at {:.0f} ms)",
-                             slow ? "batched again" : "sent at once", average_ms);
+                    LOG_INFO(Render_Vulkan,
+                             "FIX-SGT-273: held fences {} (frames at {:.0f} ms, GPU fence lag {:.1f} ms)",
+                             want ? "sent at once" : "batched again", average_ms, gpu_lag_ms);
                 }
             }
         }
@@ -440,6 +443,11 @@ bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& 
     const auto deferred_at = std::chrono::steady_clock::now();
 #endif
 #ifdef RYTY_GPU
+    const s64 held_lag_start_ns =
+        (HeldLabelMode() == 1 &&
+         (g_held_lag_sample_seq.fetch_add(1, std::memory_order_relaxed) & 7u) == 0)
+            ? SteadyNs()
+            : 0;
     auto mapping_token = Common::GuestMappingWritebackGate().Capture(address, value.empty() ? 8 : value.size());
 #endif
 #ifdef RYTY_GPU
@@ -449,7 +457,8 @@ bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& 
     scheduler.DeferSignal(
         [this, address,
 #ifdef RYTY_GPU
-         mapping_token = std::move(mapping_token), async_before, async_queue, counted = native && native->Async(),
+         mapping_token = std::move(mapping_token), async_before, async_queue,
+         counted = native && native->Async(), held_lag_start_ns,
 #endif
 #ifndef NDEBUG
          deferred_at,
@@ -468,6 +477,10 @@ bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& 
 #ifdef RYTY_GPU
             if (counted) {
                 graphics_fences_ran.fetch_add(1, std::memory_order_release);
+            }
+            if (held_lag_start_ns != 0) {
+                const s64 done_ns = SteadyNs();
+                NoteHeldLabelFenceLatency(done_ns - held_lag_start_ns, done_ns);
             }
 #endif
 #ifndef NDEBUG
