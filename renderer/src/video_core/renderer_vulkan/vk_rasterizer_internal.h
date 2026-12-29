@@ -425,6 +425,12 @@ inline std::atomic<u64> g_held_gpu_lag_us{0};
 inline std::atomic<s64> g_held_gpu_lag_sample_ns{0};
 inline std::atomic<u64> g_held_lag_sample_seq{0};
 
+inline s64 HeldLabelSteadyNs() noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 inline void NoteHeldLabelFenceLatency(s64 elapsed_ns, s64 now_ns) noexcept {
     if (elapsed_ns < 0) return;
     // Clamp one-off shader-compile or load stalls so EWMA recovers within a couple of frames.

@@ -446,7 +446,7 @@ bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& 
     const s64 held_lag_start_ns =
         (HeldLabelMode() == 1 &&
          (g_held_lag_sample_seq.fetch_add(1, std::memory_order_relaxed) & 7u) == 0)
-            ? SteadyNs()
+            ? HeldLabelSteadyNs()
             : 0;
     auto mapping_token = Common::GuestMappingWritebackGate().Capture(address, value.empty() ? 8 : value.size());
 #endif
@@ -479,7 +479,7 @@ bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& 
                 graphics_fences_ran.fetch_add(1, std::memory_order_release);
             }
             if (held_lag_start_ns != 0) {
-                const s64 done_ns = SteadyNs();
+                const s64 done_ns = HeldLabelSteadyNs();
                 NoteHeldLabelFenceLatency(done_ns - held_lag_start_ns, done_ns);
             }
 #endif
