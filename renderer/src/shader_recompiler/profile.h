@@ -20,11 +20,11 @@ inline std::atomic<bool> relaxed_float_default{true};
 /// any shader is translated: on where it was measured (GT7, NVIDIA, bindless), off everywhere else.
 inline std::atomic<bool> joined_mad_default{false};
 
-/// PERF-SGT-479 (SHADGT_JOINED_MAD=1 or 0; unset: joined_mad_default; graphics stages): the PS4's multiply-add
+/// PERF-SGT-479 (SHADGT_JOINED_MAD=1 or 0; unset: joined_mad_default; pixel shaders): the PS4's multiply-add
 /// instructions (V_MAC, V_MAD, V_MADMK, V_MADAK) as one fused operation instead of a multiply and an
 /// add, which NVIDIA's compiler never joins under NoContraction. The PS4 rounds after the multiply
 /// too, so last bits may differ: two shaders that work the same position out by different instructions
-/// may no longer agree. Own shader store.
+/// would no longer agree, so the stages before the pixel shader keep both (FIX-SGT-574). Own shader store.
 inline bool JoinedMad() {
     static const bool on = [] {
         const char* env = std::getenv("SHADGT_JOINED_MAD");
@@ -166,8 +166,10 @@ struct Profile {
     /// PERF-SGT-547: inputs interpolated by hand go back to the GPU where that gives the same
     /// (GpuInterpolationPass).
     bool gpu_interpolation{};
+    /// FIX-SGT-552: no reads of one vertex's inputs (NVIDIA before Turing): SnapWholeInputsPass.
+    bool snap_whole_inputs{};
     bool needs_lds_barriers{};
-    /// FIX-188: #65's Intel Arc translation (memory-only compute barriers, 64-bit shared memory
+    /// FIX-188: #65's Intel Arc translation (32-wide compute, 64-bit shared memory
     /// as two 32-bit halves); other GPUs keep the translation they had before it.
     bool intel_arc_workarounds{};
     bool needs_buffer_offsets{};

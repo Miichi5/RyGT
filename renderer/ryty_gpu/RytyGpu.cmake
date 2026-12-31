@@ -167,6 +167,8 @@ ryty_add_library(ryty_gpu libSceVideoOut
         ryty_gpu/ryty_fault_xstate.cpp
         ryty_gpu/ryty_input_bridge.cpp
         ryty_gpu/ryty_controller_overlay.cpp
+        # FEAT-RT-183: the in-game Wheel & FFB window.
+        ryty_gpu/ryty_wheel_overlay.cpp
         ryty_gpu/ryty_camera_overlay.cpp
         ryty_gpu/ryty_camera_settings.cpp
         ryty_gpu/ryty_camera_runtime.cpp
@@ -184,6 +186,8 @@ ryty_add_library(ryty_gpu libSceVideoOut
         ryty_gpu/ryty_vr.cpp
         ryty_gpu/ryty_vr_places.cpp
         ryty_gpu/ryty_vr_focus.cpp
+        ryty_gpu/ryty_vr_fill.cpp
+        ryty_gpu/ryty_vr_direct3d.cpp
         # PERF-GT7-321: and what of it serves a monitor as well.
         ryty_gpu/gt7_scene.cpp
         # PERF-SGT-501: a race's next picture is handed over while the card draws the last one.
@@ -243,7 +247,9 @@ ryty_add_library(ryty_gpu libSceVideoOut
         src/video_core/renderer_vulkan/vk_rasterizer_native_second_queue.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_draw.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_temporal.cpp
+        src/video_core/renderer_vulkan/vk_rasterizer_native_section.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_smooth_mirror.cpp
+        src/video_core/renderer_vulkan/vk_rasterizer_native_raised.cpp
         src/video_core/renderer_vulkan/smooth_mirror.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_prepared.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_dispatch.cpp
@@ -271,8 +277,12 @@ target_compile_definitions(ryty_gpu PRIVATE RYTY_HAS_CPU_PATCHES=1
     $<${SHADGT_DIAGNOSTICS_ON}:RYTY_DIAG=1>)
 
 # FEAT-GT7-300: VR needs Khronos's OpenXR SDK (its static loader); without it the switch does nothing.
-set(RYGT_OPENXR_SDK "" CACHE PATH "The OpenXR-SDK source folder, for GT7 in a headset")
+# FIX-GT7-1300: the submodule by default, so every build has VR; -DRYGT_OPENXR_SDK= builds without.
+set(RYGT_OPENXR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/externals/openxr-sdk" CACHE PATH "The OpenXR-SDK source folder, for GT7 in a headset (empty: no VR)")
 if (RYGT_OPENXR_SDK)
+    if (NOT EXISTS "${RYGT_OPENXR_SDK}/CMakeLists.txt")
+        message(FATAL_ERROR "No OpenXR SDK in ${RYGT_OPENXR_SDK}: run git submodule update --init --recursive, or build without VR (-DRYGT_OPENXR_SDK=)")
+    endif()
     set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
     set(BUILD_WITH_SYSTEM_JSONCPP OFF CACHE BOOL "" FORCE)
     set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)
@@ -282,13 +292,14 @@ if (RYGT_OPENXR_SDK)
     target_compile_definitions(ryty_gpu PRIVATE RYGT_OPENXR)
     option(RYGT_VR_DEV "Test switches and picture dumps for GT7 in a headset" OFF)
     if (RYGT_VR_DEV)
-        set_property(SOURCE ryty_gpu/ryty_vr.cpp ryty_gpu/ryty_vr_focus.cpp ryty_gpu/ryty_vr_watch.cpp ryty_gpu/ryty_entry.cpp
-            src/video_core/renderer_vulkan/vk_rasterizer_native_vertices.cpp src/video_core/renderer_vulkan/vk_shader_util.cpp src/video_core/renderer_vulkan/vk_pipeline_cache_prewarm.cpp
+        add_compile_definitions(RYGT_FETCH_AB) # every file: common/prefetch.h must be the same everywhere
+        set_property(SOURCE ryty_gpu/ryty_vr.cpp ryty_gpu/ryty_vr_focus.cpp ryty_gpu/ryty_vr_fill.cpp ryty_gpu/ryty_vr_watch.cpp ryty_gpu/ryty_entry.cpp ryty_gpu/ryty_game_patch.cpp
+            src/video_core/renderer_vulkan/vk_rasterizer_native_vertices.cpp src/video_core/renderer_vulkan/vk_shader_util.cpp src/video_core/renderer_vulkan/vk_pipeline_cache_builds.cpp src/video_core/renderer_vulkan/vk_pipeline_cache_prewarm.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_fences.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_dispatch.cpp
             src/video_core/amdgpu/draw_pipe.cpp src/video_core/amdgpu/liverpool.cpp src/core/libraries/gnmdriver/gnmdriver.cpp
             src/core/libraries/videoout/driver.cpp src/core/libraries/videoout/video_out.cpp
-            ryty_gpu/native/rhi/rhi_vulkan.cpp
+            ryty_gpu/native/rhi/rhi_vulkan.cpp ryty_gpu/native/image_registry.cpp
             src/shader_recompiler/recompiler.cpp
             src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
             src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
@@ -301,7 +312,7 @@ if (RYGT_OPENXR_SDK)
             src/video_core/renderer_vulkan/vk_rasterizer_native_sync.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_writebacks.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_fences.cpp
-            src/video_core/renderer_vulkan/vk_async_compute.cpp src/video_core/buffer_cache/direct_memory.cpp
+            src/video_core/renderer_vulkan/vk_async_compute.cpp src/video_core/renderer_vulkan/vk_scheduler.cpp src/video_core/buffer_cache/direct_memory.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_guest_buffers.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_regions.cpp ryty_gpu/native/rhi/rhi_vulkan.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_async.cpp APPEND PROPERTY COMPILE_DEFINITIONS RYGT_VR_DEV)
@@ -411,6 +422,18 @@ foreach(target IN ITEMS ryty_ngs2 ryty_ajm ryty_audio3d ryty_zlib ryty_discmap r
 endforeach()
 
 target_link_libraries(ryty_gpu PRIVATE bcrypt windowscodecs ole32 shell32 mfplat mfreadwrite mfuuid mmdevapi ws2_32) # GTS-010, GTS-015
+
+# DIAG-SGT-522: ryty-replay plays work for the renderer without the game and compares one recorder with several.
+option(RYGT_REPLAY "Build ryty-replay and what it needs in the renderer (never for a package)" OFF)
+if (RYGT_REPLAY)
+    target_sources(ryty_gpu PRIVATE ryty_gpu/ryty_replay.cpp ryty_gpu/ryty_replay_record.cpp ryty_gpu/ryty_replay_memory.cpp ryty_gpu/ryty_replay_card.cpp)
+    target_compile_definitions(ryty_gpu PRIVATE RYGT_REPLAY)
+    add_executable(ryty_replay ryty_gpu/tools/replay.cpp)
+    set_target_properties(ryty_replay PROPERTIES OUTPUT_NAME ryty-replay)
+    target_include_directories(ryty_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/externals/xxhash)
+    # (away from where the game's image and memory lie)
+    target_link_options(ryty_replay PRIVATE /BASE:0x700000000000 /DYNAMICBASE:NO /HIGHENTROPYVA:NO)
+endif()
 
 # FEAT-GTS-436: ryty-feel-test, the launcher's Test buttons for HD rumble and the adaptive triggers
 # (shipped in tools\). It plays one effect through the same headers the renderer uses.

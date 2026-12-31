@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // FEAT-GT7-300: the compute lists that run on the card's own compute queue (vk_async_compute.h).
+#include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/native/cascade_side.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_ab.h"
@@ -207,6 +208,21 @@ bool NativeRenderer::AsyncRangeOk(VAddr address, u64 size, u64& wait) {
     return true;
 }
 
+/// PERF-GT7-934: whether a compute job may copy the CPU's bytes into this page though it does not use it itself: the page lies in
+/// memory the lanes write, so that the graphics' uses of it are noted, and none of those is still to come. Changes nothing.
+bool NativeRenderer::AsyncPageFree(VAddr page) {
+    if (!ExactUses() || !std::ranges::any_of(async_ranges, [&](const auto& range) { return range.begin <= page && page + 4096 <= range.end; })) return false;
+    for (const AsyncUse& use : async_uses) {
+        if (use.begin < page + 4096 && page < use.end && !r.scheduler.IsFree(UsesByList() ? std::min(UseTick(use.frame), use.used) : UseTick(use.frame))) return false;
+    }
+    const auto why = async_why;
+    const auto stats_before = async_stats;
+    u64 wait = 0;
+    const bool ok = AsyncRangeOk(page, 4096, wait) && (wait == 0 || r.scheduler.IsFree(wait));
+    async_why = why, async_stats = stats_before;
+    return ok;
+}
+
 /// GT7's labels order the ring's work with the graphics work, but a frame's end may be told before the
 /// card has drawn it (SHADGT_VR_LATE_COMPLETION) and end-of-pipe labels are signalled early (FIX-126):
 /// what the ring overwrites may still be read. Memory of one frame only comes back when the card is
@@ -356,6 +372,12 @@ void NativeRenderer::NoteUse(VAddr begin, VAddr end) {
 }
 
 bool NativeRenderer::AsyncWriteOk(VAddr address, u64 size, u64& wait) {
+#ifdef RYGT_REPLAY
+    // DIAG-SGT-522: the player gives each job a copy of its blocks, at ever new places from here on (replay_flight.inl, Blocks). Nobody but the
+    // job uses one; in the game they are the same few, long known here. RYTY_REPLAY_OWN_BLOCKS=0: as any other place.
+    static const bool own_blocks = [] { const char* const env = std::getenv("RYTY_REPLAY_OWN_BLOCKS"); return !env || *env != '0'; }();
+    if (own_blocks && address >= 0x1100000000 && address + size <= 0x1120000000) return true;
+#endif
     if (InPerFrameMemory(address, size)) {
         return true;
     }
@@ -394,6 +416,9 @@ void NativeRenderer::AddAsyncRange(VAddr begin, VAddr end, bool exact) {
         }
     }
     async_why = "a range written for the first time";
+#ifdef RYGT_REPLAY
+    ReplayRecord::Flight::FirstPlace(begin, end - begin); // DIAG-SGT-522
+#endif
     ++async_stats.held;
 }
 
@@ -761,6 +786,9 @@ NativeRenderer::AsyncScope::AsyncScope(NativeRenderer& native_, const Shader::In
     if (stress) return;
 #endif
     if (queue == 0 || !AsyncOn() || QueueRests(queue)) {
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::WentWhere(AmdGpu::t_guest_queue, cs ? cs->pgm_hash : 0, "with the drawing: its queue has no lane"); // DIAG-SGT-522
+#endif
         return;
     }
     if (queue == AsyncCompute::GridLane) {
@@ -780,6 +808,9 @@ NativeRenderer::AsyncScope::AsyncScope(NativeRenderer& native_, const Shader::In
     }
     // Once for each shader and reason, so a log tells which ring this is and what holds it back.
     const auto told = [&](const char* how) {
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::WentWhere(AmdGpu::t_guest_queue, cs ? cs->pgm_hash : 0, how); // DIAG-SGT-522
+#endif
 #ifdef RYGT_VR_DEV
         static std::map<std::pair<u64, std::string>, u32> counts; // DIAG-GT7-398
         static u32 total = 0;
@@ -865,7 +896,7 @@ NativeRenderer::RepeatedJob::Stamps NativeRenderer::JobStamps(const Stream& s) c
             s.serial,
             s.resource_recording_serial,
             regions_taken_in,
-            region_writes_sorted,
+            written_log.Seq(),
             registry->Generation(),
             samplers_dropped.load(std::memory_order_acquire),
             AreaStamp(true),
@@ -877,6 +908,37 @@ NativeRenderer::RepeatedJob::Stamps NativeRenderer::JobStamps(const Stream& s) c
             async_side_after[queue],
             gpu_write_notes.load(std::memory_order_acquire), // these two the job itself moves (NoteJob)
             reinterpret_cast<u64>(s.open_writeback.get())};
+}
+
+static bool RepeatsPastWrites() {
+    static const bool on = [] {
+        const char* env = std::getenv("SHADGT_REPEAT_JOBS_WRITES"); // off: right (700,000 compared), but no faster
+        return env && env[0] == '1';
+    }();
+    return on && RytyVr::Ab::Side('J');
+}
+
+bool NativeRenderer::SameForJob(const Shader::Info& cs, const std::vector<u32>& flat, const RepeatedJob::Stamps& before,
+                                const RepeatedJob::Stamps& now, size_t own) const {
+    constexpr size_t Writes = 4; // written_log's place in JobStamps
+    for (size_t i = 0; i < before.size() - own; ++i) {
+        if (before[i] != now[i] && i != Writes) return false;
+    }
+    if (before[Writes] == now[Writes]) return true;
+    if (!RepeatsPastWrites() || flat.size() != cs.flattened_ud_buf.size()) return false;
+    const struct {
+        const std::vector<u32>& flattened_ud_buf;
+        VAddr pgm_base;
+    } words{flat, cs.pgm_base};
+    boost::container::small_vector<std::pair<VAddr, VAddr>, 16> ranges;
+    for (const auto& desc : cs.buffers) {
+        if (desc.IsSpecial()) continue;
+        const auto sharp = desc.GetSharp(words);
+        if (!sharp.base_address || !sharp.GetSize()) continue;
+        ranges.emplace_back(Common::AlignDown(VAddr(sharp.base_address), VAddr{4096}),
+                            Common::AlignUp(VAddr(sharp.base_address) + sharp.GetSize(), VAddr{4096}));
+    }
+    return written_log.Untouched(before[Writes], {ranges.data(), ranges.size()});
 }
 
 #ifdef RYGT_VR_DEV
@@ -972,13 +1034,17 @@ bool NativeRenderer::RepeatJob(const ComputePipeline& pipeline, u32 x, u32 y, u3
             s.buffers_written.foreign || !s.attach_dirty.entries.empty()) {
             return JOB_END(false);
         }
-        if (last.flat.size() != cs.flattened_ud_buf.size() || last.stamps != JobStamps(s) || per_frame_drop_due ||
+        // PERF-GT7-946: what the CPU wrote is sorted in first; it may leave this job's buffers alone.
+        if (has_pending_region_writes.load(std::memory_order_acquire) && RepeatsPastWrites()) SortRegionWrites();
+        if (last.flat.size() != cs.flattened_ud_buf.size() || !SameForJob(cs, last.flat, last.stamps, JobStamps(s), 0) || per_frame_drop_due ||
             has_pending_region_writes.load(std::memory_order_acquire) || device->PendingImageInit() || registry->HasPendingUploads() ||
             r.FrameDumpActive() || GpuMarkers::On() || Native::GpuCheckpoints::Requested() ||
             (s.open_writeback && !RegionPlanValid(*s.open_writeback))) {
             return JOB_END(false);
         }
     }
+    // PERF-GT7-946: as of here. What comes later is asked for by the next one, with the buffers of this one.
+    const u64 writes_seen = written_log.Seq();
     struct Swapped {
         NativeRenderer& renderer;
         explicit Swapped(NativeRenderer& renderer_) : renderer{renderer_} {
@@ -1035,7 +1101,7 @@ bool NativeRenderer::RepeatJob(const ComputePipeline& pipeline, u32 x, u32 y, u3
     }
     // One of them may have been brought up to date first, a region grown: the full way sees to what follows from that.
     if ((!bindless && (b.failed || b.writes_buffers || !b.gpu_writes.empty() || b.region_writeback || b.buffers.size() != was.buffers.size())) ||
-        direct_rows != rows_before || s.commands != commands || last.stamps != JobStamps(s)) {
+        direct_rows != rows_before || s.commands != commands || !SameForJob(cs, last.flat, last.stamps, JobStamps(s), 0)) {
         return JOB_END(false);
     }
     if (RepeatedJobs() == 2) {
@@ -1063,11 +1129,16 @@ bool NativeRenderer::RepeatJob(const ComputePipeline& pipeline, u32 x, u32 y, u3
         RingHold& operator=(const RingHold&) = delete;
     } ring_hold{PerFrameShadow::lane ? nullptr : r.scheduler.CommandThreadRing()};
     const CmdBuf cmdbuf{s.cmd};
-    s.pipelines.Compute(pipeline.Handle(), r.instance.IsIntel(), [&] {
+    s.pipelines.Compute(pipeline.Handle(), r.instance.Intel().rebind, [&] {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.Handle());
     });
     PushBindings(pipeline, vk::PipelineBindPoint::eCompute, b);
+    const u32 gpu_marker =
+        GpuMarkers::WorkOn() ? GpuMarkers::Begin(s.cmd, GpuMarkers::Kind::Dispatch, frame, 0, pipeline.GetStages(),
+                                                 u64(x & 0x1fffff) | u64(y & 0x1fffff) << 21 | u64(z & 0x1fffff) << 42)
+                             : 0;
     if (!b.failed) cmdbuf.dispatch(x, y, z); // (as in full: no memory for its table)
+    if (gpu_marker) GpuMarkers::End(s.cmd, gpu_marker);
     s.buffers_written = true; // what it wrote is noted since the job before, which wrote the same
     s.buffers_written.foreign = false;
     NATIVE_DIAGNOSTIC(++stats.dispatches);
@@ -1076,10 +1147,13 @@ bool NativeRenderer::RepeatJob(const ComputePipeline& pipeline, u32 x, u32 y, u3
     last.bindings = &b;
     last.job = AmdGpu::t_recorder_jobs;
     b.noted_job = b.failed ? 0 : last.job;
+    last.stamps[4] = writes_seen;
     last.flat.assign(cs.flattened_ud_buf.begin(), cs.flattened_ud_buf.end());
     (void)JOB_END(true);
 #ifdef RYGT_VR_DEV
     AmdGpu::g_job_width = 1, AmdGpu::g_job_height = 0; // told apart from those recorded in full
+#endif
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
     if (s.gpu_timing) GpuTimeMark(s, __LINE__); // DIAG-GT7-819
 #endif
     return true;
@@ -1098,7 +1172,8 @@ void NativeRenderer::NoteJob(const ComputePipeline& pipeline, const DrawBindings
     }
     const auto after = JobStamps(s);
     // Its own notes aside: the last two.
-    if (const auto other = std::mismatch(before.begin(), before.end() - 2, after.begin()); other.first != before.end() - 2) {
+    if (const auto other = std::mismatch(before.begin(), before.end() - 2, after.begin());
+        other.first != before.end() - 2 && !SameForJob(cs, cs.flattened_ud_buf, before, after, 2)) {
         NOT_NOTED(3000 + int(other.first - before.begin()));
         return;
     }
@@ -1272,7 +1347,7 @@ NativeRenderer::Stream& NativeRenderer::BeginAsync() {
     ASSERT_MSG(s.list, "no command list for the compute queue");
     s.list->Begin();
     s.cmd = CmdBuf{ring, reinterpret_cast<const vk::CommandBuffer*>(s.list->NativeHandleSlot())};
-#ifdef RYGT_VR_DEV
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
     if (GpuTimeOn()) { // DIAG-GT7-819
         GpuTimeBegin(s);
         if (s.gpu_timing) s.gpu_timing->compute = true;
@@ -1355,7 +1430,7 @@ void NativeRenderer::SubmitAsync() {
     { const CommandMark mark{s.cmd, "list past its last barrier", std::source_location::current(), {}}; }
     // The graphics submission that is next (or being made) waits for this one.
     const u64 tick = ActiveSubmitSignal() ? ActiveSubmitSignal() : r.scheduler.CurrentTick();
-#ifdef RYGT_VR_DEV
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
     if (s.gpu_timing) GpuTimeEnd(s, tick); // DIAG-GT7-819
 #endif
     s.list->End();

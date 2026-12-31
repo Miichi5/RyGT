@@ -255,7 +255,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     PipelineUses::Preload(); // FIX-SGT-192: the use counts are read here, not by a draw
     // FIX-SGT-289 (RyGT #220): no relaxed float by default on NVIDIA drivers 600+ (black GT7 tyres).
     Shader::relaxed_float_default.store(
-        !(instance.GetVendorID() == 0x10DE && ((instance.GetDriverVersion() >> 22) & 0x3ff) >= 600),
+        !(instance.IsNvidiaDriver() && ((instance.GetDriverVersion() >> 22) & 0x3ff) >= 600),
         std::memory_order_relaxed);
     LOG_INFO(Render_Vulkan, "FIX-SGT-289: relaxed float {}", Shader::RelaxedFloat() ? "on" : "off");
     Shader::joined_mad_default.store(VideoCore::CurrentTitleDefaults().joined_mad &&
@@ -360,6 +360,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                         !Common::DiagEnv("SHADGT_DIAG_NO_MANUAL_INTERP")) ||
                        (instance.IsAmdShaderExplicitVertexParameterSupported() &&
                         instance.IsAmdLegacyShaderCompiler()) ||
+                       // FIX-SGT-564: Intel Arc: without it a Tokyo road at night was speckled
+                       // with its own shadow (seen on an RTX 4070 taken for an Arc B580).
+                       (instance.IsFragmentShaderBarycentricSupported() && instance.IsIntel()) ||
                        AmdManualInterpByDefault(); // FIX-SGT-145
             }(),
         // PERF-SGT-151: only on AMD's older compiler (AMD-315's cause, V_INTERP_MOV making its
@@ -375,21 +378,22 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         // is not known.
         .gpu_interpolation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary &&
                              Shader::InterpByAttribute(),
+        .snap_whole_inputs = NoVertexInputReads(), // FIX-SGT-552
         // FIX-SGT-139: GCN code leaves out the shared memory barriers of a 64-thread workgroup,
         // one wave there. RX 7000/9000 on AMD's driver (LLPC) need them too, though their compute
         // runs 64 wide (RyGT #92: GT7 sky flicker on an RX 9050, gone with them); so do they on
         // RADV (FIX-SGT-410). FEAT-SGT-541: on for every GPU, as in driveclub-recomp: a compiler may
-        // reorder the accesses on any of them. (Intel gets memory barriers only: EmitBarrier.)
+        // reorder the accesses on any of them.
         // SHADGT_LDS_BARRIERS=0: off; part of the store key.
         .needs_lds_barriers =
             [] {
                 const char* env = std::getenv("SHADGT_LDS_BARRIERS");
                 return !(env && *env) || env[0] == '1';
             }(),
-        .intel_arc_workarounds = instance.IsIntel(),
+        .intel_arc_workarounds = instance.Intel().shaders,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
         .needs_unorm_fixup = instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
-        .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
+        .needs_clip_distance_emulation = instance.NeedsClipDistanceEmulation(),
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
     };
     if (SingleSampleBarycentricRequested() && instance.GetVendorID() == 0x1002) { // FIX-GT7-061
@@ -526,8 +530,11 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         // startup worker, SetCompileCoresWide) while it runs. Its builds are made after the
         // splash, so the workers are there. FEAT-SGT-401: its translations too.
         ShaderCapture::SetTourBoost([this](bool on) {
-            if (build_workers) {
-                build_workers->SetBoost(on);
+            {
+                std::scoped_lock lk{catch_up_mutex}; // PERF-GT7-1188: UpdateCatchUp switches the boost too, on other threads
+                tour_boost = on;
+                if (!on) splash_boost = false; // as before: after a part of the tour the usual cores
+                if (build_workers) build_workers->SetBoost(on);
             }
             if (translate_workers) {
                 translate_workers->SetWide(on);

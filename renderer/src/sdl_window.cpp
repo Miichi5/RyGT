@@ -39,10 +39,13 @@
 #include "sdl_window.h"
 #ifdef RYTY_GPU
 #include "ryty_gpu/ryty_camera.h"
+#include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_camera_input.h"
+#include "ryty_gpu/ryty_wheel_overlay.h"
 #endif
 #include "video_core/renderdoc.h"
 #include "video_core/capture_hotkeys.h" // FEAT-SGT-002
+#include "ryty_gpu/ryty_replay_record.h"
 
 #ifdef __APPLE__
 #include <SDL3/SDL_metal.h>
@@ -146,6 +149,11 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
     // width/height as the windowed size to restore when leaving fullscreen.
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN,
                            EmulatorSettings.IsFullScreen());
+#ifdef RYGT_REPLAY // DIAG-SGT-522: nobody looks at it; ryty-replay --window shows it
+    if (const char* const shown = std::getenv("RYTY_REPLAY_WINDOW"); shown && shown[0] == '0') {
+        SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+    }
+#endif
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
     if (window == nullptr) {
@@ -258,6 +266,13 @@ void WindowSDL::WaitEvent() {
         }
         return;
     }
+#ifdef RYGT_REPLAY // DIAG-SGT-522: Ctrl+F9 records one picture for ryty-replay, Ctrl+Shift+F9 a series
+    if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && event.key.scancode == SDL_SCANCODE_F9 &&
+        (event.key.mod & SDL_KMOD_CTRL) && SDL_GetKeyboardFocus() == window) {
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) Vulkan::ReplayRecord::Ask(event.key.mod & SDL_KMOD_SHIFT ? 300 : 1);
+        return;
+    }
+#endif
     // Plain F8 (frame dump) and F1 (full capture with the presented HUD): Debug and diagnostics
     // builds only (PERF-SGT-025). Release leaves both keys to the game's input bindings.
 #if !defined(NDEBUG) || defined(SHADGT_DIAGNOSTICS)
@@ -280,7 +295,8 @@ void WindowSDL::WaitEvent() {
 #ifdef RYTY_GPU
     if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
         event.key.scancode == SDL_SCANCODE_F4) {
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+            !Vulkan::RytyVr::MonitorHidden()) { // FEAT-GT7-1191
             const bool was_open = Ryty::Camera::OverlayOpen();
             if (event.key.mod & SDL_KMOD_CTRL) Ryty::Camera::ResetOverlayLayout();
             else Ryty::Camera::ToggleOverlay();
@@ -306,7 +322,8 @@ void WindowSDL::WaitEvent() {
         return;
     }
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) Ryty::Camera::CloseOverlay();
-    const auto route = Ryty::Camera::RouteInput(Ryty::Camera::OverlayOpen(), event.type);
+    const auto route = Ryty::Camera::RouteInput(
+        Ryty::Camera::OverlayOpen() && !Vulkan::RytyVr::MonitorHidden(), event.type);
     if (route != Ryty::Camera::InputRoute::Normal) {
         ImGui::Core::ProcessEvent(&event);
         if (route == Ryty::Camera::InputRoute::ReleaseBinding) OnKeyboardMouseInput(&event);
@@ -360,6 +377,9 @@ void WindowSDL::WaitEvent() {
         is_open = false;
         break;
     case SDL_EVENT_QUIT_DIALOG:
+#ifdef RYTY_GPU
+        if (Vulkan::RytyVr::MonitorHidden()) break; // FEAT-GT7-1191: nobody would see the question
+#endif
         Overlay::ToggleQuitWindow();
         break;
     case SDL_EVENT_TOGGLE_FULLSCREEN: {
@@ -390,6 +410,11 @@ void WindowSDL::WaitEvent() {
     case SDL_EVENT_TOGGLE_FRIENDS:
         ImGui::Friends::Toggle();
         break;
+#ifdef RYTY_GPU
+    case SDL_EVENT_TOGGLE_WHEEL_OVERLAY:
+        Ryty::ToggleWheelOverlay();
+        break;
+#endif
     case SDL_EVENT_RELOAD_INPUTS:
         Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial()));
         break;
