@@ -6154,7 +6154,7 @@ void WatchPrepareRace() {
         g_tour_race_app.store(false, std::memory_order_relaxed);
     }
     flag_was_up = flag_up;
-    // FIX-SGT-586: pause the all-core boost while held on a circuit's event page too (FIX-SGT-426).
+    // FIX-SGT-588: pause the all-core boost while held on a circuit's event page too (FIX-SGT-426).
     const bool racing = PrepareTour::ShouldPauseTour(state.slice.open, TourInRace(), TourHeldForPlace());
     if (racing != g_prepare_racing) {
         g_prepare_racing = racing;
@@ -6909,7 +6909,7 @@ void NoteGt7Race(bool race, const char* why) {
     }
     Vulkan::RacePreload::Race(race); // PERF-GT7-810
     if (race) {
-        // FIX-SGT-586: a rise while still held for a circuit's event page is that race, not idle demo.
+        // FIX-SGT-588: a rise while still held for a circuit's event page is that race, not idle demo.
         const bool demo = PrepareTour::IsIdleDemoRise(
             g_tour_race_app.load(std::memory_order_relaxed), TourHeldForPlace(),
             RaceAppWritten(), g_race_app_seen.load(std::memory_order_relaxed));
@@ -6974,15 +6974,9 @@ void PS4_SYSV_ABI Gt7OrgRaceHook(void* self) {
             }
         }
         const bool paused = t.paused > 0 && !online;
-        const bool on_track = open && (t.requested != 0 || t.started != 0) && t.type != 3;
-        const bool running = on_track && !paused;
-        // FIX-SGT-586: a non-DEMO race with start requested or running is never the menu's idle
-        // demo; clear any stale idle-demo flag so shader preparation pauses immediately.
-        if (on_track && g_idle_demo.exchange(false, std::memory_order_relaxed)) {
-            std::fprintf(stderr, "[patch] FIX-SGT-586: race started (type %d, not DEMO): "
-                                 "clearing idle-demo flag so shader preparation pauses\n", t.type);
-        }
-        g_gt7_race_on_track.store(on_track, std::memory_order_relaxed);
+        const bool running = open && (t.requested != 0 || t.started != 0) && t.type != 3 && !paused;
+        g_gt7_race_on_track.store(open && (t.requested != 0 || t.started != 0) && t.type != 3,
+                                  std::memory_order_relaxed);
         // FIX-GT7-339: phase 2 is a finished race, whose other cars may still be on their last lap.
         g_gt7_race_before_start.store(!t.requested && !t.started && t.phase != 2, std::memory_order_relaxed);
         g_gt7_race_paused.store(open && paused && t.type != 3 && (t.requested || t.started),
