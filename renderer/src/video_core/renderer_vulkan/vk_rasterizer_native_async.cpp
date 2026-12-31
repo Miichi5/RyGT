@@ -1129,7 +1129,7 @@ bool NativeRenderer::RepeatJob(const ComputePipeline& pipeline, u32 x, u32 y, u3
         RingHold& operator=(const RingHold&) = delete;
     } ring_hold{PerFrameShadow::lane ? nullptr : r.scheduler.CommandThreadRing()};
     const CmdBuf cmdbuf{s.cmd};
-    s.pipelines.Compute(pipeline.Handle(), r.instance.IsIntel(), [&] {
+    s.pipelines.Compute(pipeline.Handle(), r.instance.Intel().rebind, [&] {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline.Handle());
     });
     PushBindings(pipeline, vk::PipelineBindPoint::eCompute, b);

@@ -1,4 +1,5 @@
 // REFACTOR-SGT-308: NativeRenderer's regions, mirrors and region writebacks, moved from vk_rasterizer_native.cpp.
+#include "common/read_once.h"
 #include "ryty_gpu/ryty_replay_record.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 #include "ryty_gpu/ryty_vr.h"
@@ -14,6 +15,7 @@ static void ReplayEvent([[maybe_unused]] const char* what, [[maybe_unused]] VAdd
     if (on) std::fprintf(stderr, "[event] %s %llx to %llx, %llu taken in\n", what, (unsigned long long)begin, (unsigned long long)end, (unsigned long long)taken);
 #endif
 }
+bool RytyRaceRunning(); // GAME-006, ryty_game_patch.cpp
 
 
 // PERF-SGT-046: RegionOver searched the region tree, about 8 scattered nodes deep with GT7's ~230
@@ -865,14 +867,14 @@ void NativeRenderer::MakePendingMirrors() {
         return;
     }
     // PERF-GT7-917 (SHADGT_MIRROR_SLOTS=1: off): while pictures are slow, or nobody drives in the headset yet, more copies are
-    // prepared at once, and a slow picture may make as many as the quick ones it stands for.
+    // prepared at once, and a slow picture may make as many as the quick ones it stands for: 8 at the most, 2 while somebody drives.
     static const bool many = [] { const char* const env = std::getenv("SHADGT_MIRROR_SLOTS"); return !(env && std::atoi(env) == 1); }();
     if (frame != mirrors_frame) {
         const auto now = std::chrono::steady_clock::now();
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - mirrors_since).count() / s64(std::max<u64>(frame - mirrors_frame, 1));
         mirrors_since = now;
         mirrors_frame = frame;
-        const bool drives = RytyVr::InStereo();
+        const bool drives = RytyVr::InStereo() || (!RytyVr::HeadsetRuns() && RytyRaceRunning()); // (or a race on a monitor)
         mirrors_wide = many && (ms > 25 || (RytyVr::HeadsetRuns() && !drives));
         // (While driving a slow picture must not make the next one slow too.)
         mirror_promotion_budget.BeginFrame(frame, mirrors_wide ? u32(std::clamp<s64>(ms / 16, 1, drives ? 2 : 8)) : 1);
@@ -1048,7 +1050,8 @@ void NativeRenderer::MakePendingMirrors() {
             }
             continue;
         }
-        if (wide && !mirror_preparation->Bring({begin, end, unmap_generation.load()})) { // costs nothing until it is there
+        // (Without imported memory nothing is prepared: the buffer is made below, PERF-SGT-265.)
+        if (wide && !copy_source && !mirror_preparation->Bring({begin, end, unmap_generation.load()})) { // costs nothing until it is there
             pending_mirrors.emplace_back(ranges[range_index]);
             continue;
         }
@@ -1795,11 +1798,12 @@ void NativeRenderer::CompleteCpuWriteback(CpuWritebackBatch& batch) {
 // to be copied in again from guest memory, the same bytes, at the region's next use. Now the picture is only kept in
 // mind until that use (Region::held_downloads): it is copied again just into pages the CPU wrote as well.
 NativeRenderer::HeldMode NativeRenderer::HeldDownloads() {
-    static const HeldMode mode = [] {
+    READ_ONCE(HeldMode, mode_once);
+    const HeldMode mode = mode_once([] {
         const char* env = std::getenv("SHADGT_HELD_DOWNLOADS");
         if (!env || !*env) return HeldMode::On; // Kyoto Driving Park: 96 % of the copied pages, 0.4 ms of the card a picture; 1.8 million compared, none differ
         return env[0] == 'c' ? HeldMode::Compare : env[0] == '1' ? HeldMode::On : env[0] == 'n' ? HeldMode::Off : HeldMode::Count;
-    }();
+    });
     return mode;
 }
 

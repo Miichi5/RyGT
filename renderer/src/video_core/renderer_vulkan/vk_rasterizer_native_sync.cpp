@@ -224,7 +224,7 @@ void NativeRenderer::WrittenRange(const Native::ImageEntry* entry, const DrawnRa
 }
 
 bool NativeRenderer::SubVersionsOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_SUB_VERSIONS"); // FIX-208 off: =0
         return !(env && env[0] == '0');
@@ -363,7 +363,7 @@ bool NativeRenderer::WholeSourcesOn() {
     // Off unless SHADGT_NATIVE_WHOLE_SOURCES=1: it did not change the black-cockpit rate it was
     // written for (64% of frames with and without), and a whole's version counted as its parts'
     // could pick its older mip 0 over a fresher plain target of the same memory.
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_WHOLE_SOURCES");
         return env && env[0] == '1';
@@ -1497,7 +1497,7 @@ void NativeRenderer::SyncDepthTwin(Native::ImageEntry& entry) {
     // from memory (which never holds what the GPU wrote), stayed zero, so one map in two put the
     // whole scene in shadow: the flickering dark band at Alsace. Vulkan copies no colour image
     // into a depth one, so the picture goes through a buffer.
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_DEPTH_TWINS");
         return !(env && env[0] == '0');
@@ -1622,7 +1622,7 @@ void NativeRenderer::SyncDepthTwin(Native::ImageEntry& entry) {
 }
 
 bool NativeRenderer::PartSyncOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_PART_SYNC"); // FIX-210 off: =0
         return !(env && env[0] == '0');
@@ -1973,13 +1973,12 @@ void NativeRenderer::NoteWrites(const Targets* targets, const DrawBindings& b, b
         }
         return entry.info.guest_address >= 0xf000000000ULL ? 16_MB : kCarThumbnailWriteback;
     };
-    static const bool extra_cpu_writebacks = [] {
+    READ_ONCE(bool, extra_cpu_writebacks_once);
+    const bool extra_cpu_writebacks = extra_cpu_writebacks_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_WRITEBACK_CPU");
         return !(env && env[0] == '0');
-    }();
-    for (const auto* entry : b.sampled) {
-        s.read.Add(entry, s.hud); // NAT-140
-    }
+    });
+    NotePicturesRead(s, b.sampled); // NAT-140
     if (targets && WritesAlreadyNoted(*targets)) { // FEAT-SGT-089
         Native::MemoCount(Native::MemoNoteKept);
         if (Native::g_setup_verify.load(std::memory_order_relaxed)) {

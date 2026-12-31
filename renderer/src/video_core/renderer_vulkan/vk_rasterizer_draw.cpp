@@ -1,7 +1,7 @@
 // REFACTOR-SGT-308: Rasterizer's draws, dispatches, flushes and submission, moved from vk_rasterizer.cpp.
 #include "ryty_gpu/ryty_replay_record.h"
+#include "common/read_once.h"
 #include "common/recorder_mutex.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_internal.h"
 
 namespace Vulkan {
@@ -156,7 +156,6 @@ bool Rasterizer::JoinNext(u32 index_offset) { // PERF-GT7-837
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, bool world_hud) {
     RENDERER_TRACE;
-    SLOW_TURN(Recorder); // DIAG-SGT-531
 #ifdef RYGT_REPLAY
     ReplayTest::Slow(ReplayTest::Stage::Recorder); // DIAG-SGT-522
 #ifndef RYGT_REPLAY_TRAIN
@@ -186,10 +185,11 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, bool world_hud) {
     }
     // EXP-119 (SHADGT_CEIL_SKIPDRAW=1 after SHADGT_CEIL_AFTER seconds, measurement only, nothing
     // is drawn): the frame rate with draws costing nothing on the recorder.
-    static const bool ceil_skip = [] {
+    READ_ONCE(bool, ceil_skip_once);
+    const bool ceil_skip = ceil_skip_once([] {
         const char* env = std::getenv("SHADGT_CEIL_SKIPDRAW");
         return env && env[0] == '1';
-    }();
+    });
     if (ceil_skip) {
         static const auto after = [] {
             const char* env = std::getenv("SHADGT_CEIL_AFTER");
@@ -825,7 +825,6 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
 void Rasterizer::DispatchDirect() {
     RENDERER_TRACE;
-    SLOW_TURN(Recorder); // DIAG-SGT-531
     ++Common::GetWorkCounters().dispatches;
 #ifdef RYTY_GPU
     if (native) {

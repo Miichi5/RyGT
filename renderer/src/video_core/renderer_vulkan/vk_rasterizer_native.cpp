@@ -194,7 +194,7 @@ void NativeRenderer::DrawBindings::Clear() {
     buffer_places.clear();
     image_places.clear();
     push = {};
-    sampled.clear();
+    sampled.clear(), quiet = 0;
     stored.clear();
     image_entries.clear(); // FIX-GT7-080
     gpu_writes.clear();
@@ -511,7 +511,7 @@ NativeRenderer::NativeRenderer(Rasterizer& rasterizer)
     }
     const char* skip_upkeep = std::getenv("SHADGT_SKIP_EMPTY_DESCRIPTOR_UPKEEP"); // PERF-SGT-234
     skip_empty_long_sets_upkeep = !(skip_upkeep && std::strcmp(skip_upkeep, "0") == 0);
-    DecideGtsCpuWritebackNow(); // FIX-GTS-529: before the game sets up its save memory
+    DecideGtsCpuWritebackNow(); // FIX-GTS-538
     SnapshotLease::BackingProtocol::Initialize(r.instance.GetVendorID());
     sampler_cache_epoch.fetch_add(1, std::memory_order_acq_rel);
     if(PreparedSampledProofRequested())try {prepared_proof_contexts.Register(this);} catch(...) {}
@@ -667,7 +667,7 @@ NativeRenderer::NativeRenderer(Rasterizer& rasterizer)
             SetThreadPriorityBoost(GetCurrentThread(), TRUE);
 #endif
         });
-    if(AheadRequested() && ParallelRecordingRequested() && !r.instance.IsIntel()) {
+    if(AheadRequested() && ParallelRecordingRequested() && !r.instance.Intel().list) {
         try {auto context=std::make_shared<AheadContext>(r.instance.GetDevice());std::scoped_lock guard{ahead_context_mutex};ahead_contexts.emplace(this,context);}
         catch(...) {LOG_WARNING(Render_Vulkan,"PARALLEL-PRODUCER-DESC setup failed; using original descriptors");}
     }
@@ -1121,7 +1121,7 @@ static bool HybridFgHudSplitRequested() {
 
 bool NativeRenderer::HudSplitOn() {
     // FIX-SGT-472
-    static constinit Common::ReadOnce<bool> allowed_once;
+    READ_ONCE(bool, allowed_once);
     const bool allowed = allowed_once([] {
         const char* env = std::getenv("SHADGT_HUD_SPLIT");
         // FEAT-GT7-300: not in VR. Records of the interface into the HUD's pictures lost the GPU device
@@ -1129,7 +1129,7 @@ bool NativeRenderer::HudSplitOn() {
         // the headset shows the display itself, without those pictures.
         return Common::IsGt7() && !(env && env[0] == '0') && !RytyVr::Requested();
     });
-    static constinit Common::ReadOnce<bool> split_once;
+    READ_ONCE(bool, split_once);
     const bool split = split_once([&] { return allowed && (RytyDisplayAspect() > 0.0f || Gt7TemporalRequested()); });
     return split || (allowed && HybridFgHudSplitRequested());
 }

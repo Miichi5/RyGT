@@ -39,6 +39,7 @@
 #include "common/perf_monitor.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
+#include "common/thread_waits.h"
 #include "common/native_thread_priority.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
@@ -52,8 +53,8 @@
 #include <xxhash.h>
 
 #include "video_core/amdgpu/guest_dispatch.h"
+#include "video_core/amdgpu/job_log.h"
 #include "video_core/amdgpu/liverpool.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_rewind.h"
 #include "video_core/amdgpu/pm4_type0.h"
@@ -204,7 +205,7 @@ template <typename Signal>
 // empty IB links. In the October 13 race A/B it halved the epochs (8 -> 4 per frame) without a
 // measurable gain (run-to-run noise ~10%), so it stays off.
 static bool LazyAscEpochEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_LAZY_ASC_EPOCH");
         return env != nullptr && env[0] == '1';
@@ -336,7 +337,7 @@ static std::vector<u8> FenceValueBytes(DataSelect data_sel, u32 low, u64 qword) 
 // PERF-014: whether a WAIT_REG_MEM on memory is satisfied by the value a fence the command
 // thread already processed will write once the GPU reaches it.
 static bool PendingFenceAnswers(Vulkan::Rasterizer* rasterizer, const PM4CmdWaitRegMem* wait_reg_mem) {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([&] { return Common::PerfFeatureEnabled(14); });
     // PERF-014b (id 1402, off by default): also wait while a deferred fence still brings GPU
     // data back to guest memory. In GT Sport one always does, so it never went early. The
@@ -446,7 +447,7 @@ static const char* acb_task_name[] = NAME_ARRAY(ACB_TASK, MAX_NAMES);
 std::array<u8, 48_KB> Liverpool::ConstantEngine::constants_heap;
 
 bool Liverpool::DirectNestedResume() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_DIRECT_NESTED_RESUME");
         if (env && *env) {
@@ -636,7 +637,7 @@ void Liverpool::StartDrawPipe() {
 
 bool Liverpool::WaitTurnsEnabled() {
     // PERF-048: -DisablePerf 60 drains at once as before.
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([&] { return Common::PerfFeatureEnabled(60); });
     return enabled;
 }
@@ -678,7 +679,7 @@ void Liverpool::ChooseCullLane() {
 // PERF-SGT-516: what stands behind an open section ends it. One call for one: Record and SyncRecorder are small enough
 // to be inlined into the packets' functions, and must stay so.
 void Liverpool::PushBehind(Common::UniqueFunction<void>&& work) {
-    CutSection(__builtin_return_address(0));
+    CutSection();
     draw_pipe->Push(std::move(work));
 }
 void Liverpool::PushCommand(Common::UniqueFunction<void>&& work) {
@@ -697,7 +698,6 @@ void Liverpool::Record(Common::UniqueFunction<void>&& work, const char* reason) 
     if (draw_pipe) {
         DrawPipe::SetPushTag(reason ? reason : "record"); // DIAG-069
         if (InFastLane()) {
-            UrgentJob(); // (PERF-SGT-516)
             draw_pipe->PushFast(std::move(work), fast_after);
             return;
         }
@@ -1071,8 +1071,9 @@ static u64 PipelineStateChange(std::span<const u32> delta, std::span<const u32, 
             }
             const u32* const now = &delta[at + 2 + i * 32];
             const u32* const was = &regs[(block + i) * 32];
-            if (masks) { // PERF-GT7-1236: which of the 32 differ, eight at a time
+            if (masks) { // PERF-GT7-1236: which of the 32 differ, eight (without AVX2: four) at a time
                 u32 other = 0;
+#if defined(__AVX2__) // PERF-GT7-1236, FEAT-SGT-536
                 for (u32 k = 0; k < 32; k += 8) {
                     const __m128i low = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(now + k)),
                                                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(was + k)));
@@ -1081,6 +1082,13 @@ static u64 PipelineStateChange(std::span<const u32> delta, std::span<const u32, 
                     const u32 same = u32(_mm_movemask_ps(_mm_castsi128_ps(low))) | u32(_mm_movemask_ps(_mm_castsi128_ps(high))) << 4;
                     other |= (~same & 0xffu) << k; // (no AVX2: FEAT-SGT-536)
                 }
+#else // four at a time
+                for (u32 k = 0; k < 32; k += 4) {
+                    const __m128i same = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(now + k)),
+                                                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(was + k)));
+                    other |= (~u32(_mm_movemask_ps(_mm_castsi128_ps(same))) & 0xfu) << k;
+                }
+#endif
                 for (other &= mark; other != 0; other &= other - 1) {
                     const u32 k = std::countr_zero(other), reg = (block + i) * 32 + k;
                     change ^= mix(reg, was[k]) ^ mix(reg, now[k]);
@@ -1188,14 +1196,12 @@ void Liverpool::InitLead() {
 }
 
 /// How long after a new pipeline each command buffer is read ahead on a monitor, ms (command thread only).
-/// SHADGT_READ_AHEAD_TURNS compares several in turns.
 int read_ahead_window = 5000;
-bool read_ahead_in_turns = false;
 /// PERF-GT7-912: in GT7's races on a monitor, too, only the miss itself starts a reading. New pipelines come all the time
 /// there, so nearly every command buffer was read twice: 1.1 ms a picture of the command thread, and with two recorders
 /// 0.40 +- 0.03 ms of the picture (Sugo, rain, 10 cars, in turns of 16 pictures).
 static void ReadAheadFrame() {
-    if (read_ahead_in_turns || Common::VrAsked()) return;
+    if (Common::VrAsked()) return;
     read_ahead_window = Vulkan::RytyVr::SceneRuns() ? 0 : 5000; // (without a headset: a race of GT7)
 }
 
@@ -1230,7 +1236,7 @@ void Liverpool::LeadFrame() {
 // eye's had none. Which eye a draw is for is told by its matrices: they are those of the first pass, where the game names the
 // right eye's layer. SHADGT_VR_MIRROR_LAMPS=0: as before.
 bool Liverpool::RightEyesLamps() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_VR_MIRROR_LAMPS");
         return !(env && env[0] == '0');
@@ -1349,6 +1355,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
                 rasterizer->HashDrawPagesAhead(*picked, epoch);
             }
         }
+        JOB_LOG(Kind('c', curr_qid, GetCsRegs().Address<VAddr>())); // DIAG-SGT-522
         draw_pipe->PushFast(
             [this, cs = GetCsRegs(), picked = std::move(picked), draw = std::move(draw), epoch]() mutable {
                 RecorderParts::Scope part{RecorderParts::Part::DrawJobs};
@@ -1571,7 +1578,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
     // indirect, and the recorder selected each one itself under the lookup lock. Only the
     // pipeline: the draw's reads are neither hashed, captured nor staged ahead, as before.
     // SHADGT_INDIRECT_AHEAD=0: as before.
-    static constinit Common::ReadOnce<bool> indirect_ahead_once;
+    READ_ONCE(bool, indirect_ahead_once);
     const bool indirect_ahead = indirect_ahead_once([] {
         const char* env = std::getenv("SHADGT_INDIRECT_AHEAD");
         return !(env && env[0] == '0');
@@ -1858,6 +1865,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
     for (u32 i = 0; i < data_hints.size(); ++i) {
         if (data_hints[i].first) job.SetPrefetchHint(2 + i, data_hints[i].first, data_hints[i].second);
     }
+    JOB_LOG(Kind(compute ? 'c' : 'd', curr_qid, compute ? GetCsRegs().Address<VAddr>() : 0)); // DIAG-SGT-522
     draw_pipe->Push(std::move(job), kind, std::move(prepare), std::move(order));
     if (read_ahead_states && !compute) {
         OfferDrawState(ahead_sequence, built_ahead
@@ -1906,7 +1914,7 @@ static std::chrono::milliseconds ReadAheadWindow() {
 }
 
 static bool ReadAheadSkipBuilt() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_READ_AHEAD_SKIP_BUILT");
         return !(env && env[0] == '0');
@@ -1990,7 +1998,7 @@ void Liverpool::PipeReadAhead() {
 // else decoded meanwhile. The queue now yields until the recorder has run dry, and only then asks
 // for it. SHADGT_NATIVE_WAIT_NO_DRAIN=0: the wait drains the recorder at once.
 bool Liverpool::WaitsYieldToRecorder() const {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_WAIT_NO_DRAIN");
         return !(env && env[0] == '0');
@@ -2086,6 +2094,7 @@ void Liverpool::RecordLabelWrite(VAddr address, std::vector<u8> value,
             pending_labels.erase(it);
         }
     }};
+    JOB_LOG(Kind('l', curr_qid)); // DIAG-SGT-522
     if (InFastLane()) {
         draw_pipe->PushFast(std::move(label_job), fast_after);
         return;
@@ -2510,19 +2519,13 @@ void Liverpool::Process(std::stop_token stoken) {
 
             auto& queue = mapped_queues[curr_qid];
 
-#ifdef RYGT_SLOW_TURNS
-            if (SlowTurns::Is(SlowTurns::NextBefore)) { // DIAG-SGT-531: a lock for each, as it was
-                std::scoped_lock lock{queue.m_access};
-                if (queue.submits.empty()) continue;
-            }
-#endif
             if (!queue.decoding) { // PERF-SGT-554: only this thread takes them out
                 if (queue.queued.load(std::memory_order_acquire) == 0) continue;
                 std::scoped_lock lock{queue.m_access};
                 queue.decoding = queue.submits.front();
             }
             const Task::Handle task = queue.decoding;
-            const u64 resumed = __rdtsc();
+            const u64 resumed = Common::WaitClock();
             if (queue.nest.empty()) {
                 task.resume();
             } else {
@@ -2543,7 +2546,7 @@ void Liverpool::Process(std::stop_token stoken) {
                 }
             }
 
-            NoteLook(__rdtsc() - resumed);
+            if constexpr (Common::CountsWaits) NoteLook(Common::WaitClock() - resumed);
 
             if (task.done()) {
                 EndSectionOfSubmit(); // PERF-SGT-516
@@ -2986,14 +2989,14 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         ProcessCommands();
 
         // PERF-GT7-052: let compute submissions decode between graphics packets.
-        static constinit Common::ReadOnce<u32> yield_packets_once;
+        READ_ONCE(u32, yield_packets_once);
         const u32 yield_packets = yield_packets_once([] {
             const char* env = std::getenv("SHADGT_GFX_YIELD_PACKETS");
             return env && *env ? u32(std::strtoul(env, nullptr, 10)) : 32u;
         });
         if (yield_packets && ++gfx_packets_since_yield >= yield_packets) {
             gfx_packets_since_yield = 0;
-            if (ComputeQueued() SLOW_TURN_OR(SlowTurns::Is(SlowTurns::NextBefore))) YIELD_GFX();
+            if (ComputeQueued()) YIELD_GFX();
         }
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
@@ -3130,7 +3133,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             }
             case PM4ItOpcode::ClearState: {
                 regs.SetDefaults();
-                LIST_COUNT(Wrote(0, Regs::NumRegs)); // DIAG-SGT-522
                 regs_dirty.MarkAll();
                 pipeline_regs_written = true;
                 seen_regs.written = true; // FEAT-SGT-080
@@ -4320,13 +4322,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 lookahead_outer.push_back(lookahead_dcb);
                 const auto outer_ib = CurrentDecodeIb(); // DIAG-063
                 SetCurrentDecodeIb(indirect_buffer->Address<const u32>(), indirect_buffer->ib_size);
-                [[maybe_unused]] const u32 outer_list = [&]() -> u32 { // DIAG-SGT-522
-#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
-                    return ListCount::Begin(indirect_buffer->ib_size);
-#else
-                    return 0;
-#endif
-                }();
                 auto task = ProcessGraphics(
                     {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
                 // PERF-GTS-383 (SHADGT_DIRECT_NESTED_RESUME=1): GT Sport calls each command
@@ -4352,7 +4347,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     mapped_queues[GfxQueueId].nest.pop_back();
                 }
                 SetCurrentDecodeIb(outer_ib.first, outer_ib.second);
-                LIST_COUNT(End(outer_list));
                 // FIX-054: a finished coroutine's frame stays allocated until destroyed. GT Sport
                 // calls thousands of indirect buffers a second, and their 3 KB frames filled the
                 // heap (over 20 GB in a race, then "out of memory").
@@ -5398,7 +5392,7 @@ u64 ibs_changed{};
 u64 ibs_unseen{};
 
 bool TessSubmitCheckEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_TESS_SUBMIT_CHECK");
         return env && *env && *env != '0';

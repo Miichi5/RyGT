@@ -27,13 +27,13 @@
 #include <xmmintrin.h>
 
 #include "common/bindless_switch.h"
-#include "common/game_title.h"
 #include "common/guest_clock.h"
 #include "common/light_wait.h"
 #include "common/logging/log.h"
 #include "common/native_thread_priority.h"
 #include "common/perf_monitor.h"
 #include "common/prefetch.h"
+#include "common/read_once.h"
 #include "common/recorder_mutex.h"
 #include "common/recorders_switch.h"
 #include "common/sampling_profiler.h"
@@ -46,9 +46,9 @@
 #include "ryty_gpu/ryty_vr.h"
 #include "video_core/amdgpu/draw_pipe.h"
 #include "video_core/amdgpu/draw_section.h"
+#include "video_core/amdgpu/job_log.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/thread_loads.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/smooth_mirror.h"
@@ -57,12 +57,7 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native.h"
 
-#ifdef _WIN32
-extern "C" const char __ImageBase; // where this module lies
-#endif
-
 namespace Vulkan {
-bool RytyRaceRunning(); // GAME-006, ryty_game_patch.cpp
 bool SeenPlainDraw(const AmdGpu::Regs& regs); // vk_rasterizer_ahead.cpp
 bool NativeModeRequested();                   // vk_rasterizer_native.cpp
 } // namespace Vulkan
@@ -99,7 +94,7 @@ using Extents = std::array<CbDbExtent, NUM_COLOR_BUFFERS>;
 
 static constexpr std::array<const char*, size_t(SectionCut::Count)> CutNames{
     "",          "another job", "a dispatch",       "a command",    "a drain",  "a fault",     "the submission's end",
-    "a special draw", "quads",  "a clear",          "world HUD",    "targets",  "the display", "the wet road's mirror", "small pictures of two samples", "no pipeline",
+    "a special draw", "quads",  "a clear",          "world HUD",    "targets",  "the display", "the wet road's mirror", "no pipeline",
     "such a pipeline", "attachments", "full",       "the turn",  "too many jobs behind"};
 
 struct SectionSlot {
@@ -111,9 +106,6 @@ struct SectionSlot {
     u32 taken_chunks{}, taken_jobs{}; ///< command thread: how far its draws were taken back
     bool in_use{};                    ///< command thread: not all were
 };
-
-extern int read_ahead_window; // liverpool.cpp
-extern bool read_ahead_in_turns;
 
 struct Liverpool::Sections {
     static constexpr u32 Slots = 16;
@@ -127,43 +119,16 @@ struct Liverpool::Sections {
     u32 recorders{};
     bool in_turns{}, log{};
     std::vector<u32> arms{};  ///< in turns: how many record together in each, the fewest first
-    std::vector<u32> windows{}; ///< or, with always as many recorders: SHADGT_READ_AHEAD_TURNS, read_ahead_window in each
     /// PERF-SGT-549 (SHADGT_RECORDERS_LEAD): draws the command thread may be ahead in a long pass, half as many jobs elsewhere. With
     /// 256 it stood still for 2.1 ms of a GT7 race frame, and the main recorder waited for it for 1.1 ms of the same frame. In turns
     /// (three recorders, wet race, 28 stretches of 10 s) 512 is 0.25 +- 0.04 ms a frame faster, 1024 0.09 +- 0.08, 2048 slower by
     /// 0.12 +- 0.05: probably what lies between the threads falls out of the cache then.
-    std::vector<u32> leads{};
-    bool slow_turns{}; ///< DIAG-SGT-531
-    u32 Turns() const noexcept {
-#ifdef RYGT_SLOW_TURNS
-        if (slow_turns) return SlowTurns::Turns();
-#endif
-        if (share_turns) return 2;
-        if (leads.size() > 1) return u32(leads.size());
-        return u32(windows.empty() ? arms.size() : windows.size());
-    }
+    u32 lead{512};
+    u32 lead_alone{}; ///< of one recorder, in its turns
     std::string ArmName(u32 arm) const {
-#ifdef RYGT_SLOW_TURNS
-        if (slow_turns) return SlowTurns::Names[SlowTurns::StageOf(arm)];
-#endif
-        if (share_turns) return arm ? "display shared" : "display alone";
-        if (leads.size() > 1) return fmt::format("{} ahead", leads[arm]);
-        if (!windows.empty()) return fmt::format("window {} ms", windows[arm]);
         return arms[arm] == 1 ? std::string{"one recorder"} : fmt::format("{} together", arms[arm]);
     }
     u32 together{};           ///< now
-    u32 most_chunks = [] { ///< SHADGT_SECTION_CHUNKS: of 16 draws; between two sections the main recorder looks after the jobs the game waits for
-        const char* const env = std::getenv("SHADGT_SECTION_CHUNKS");
-        return env && *env ? std::clamp<u32>(u32(std::strtoul(env, nullptr, 10)), 2, 32) : 32u;
-    }();
-    /// SHADGT_RECORDERS_TEST: 1 no section is shared, 2 the compute queues' jobs end it, 4 none is opened, 8 none draws the wet
-    /// road's mirror, 16 none draws small pictures of two samples (the car's mirrors, the course maps).
-    /// Several, "24,28,26": the next one 5 s after each pause, so that one drive compares them (NextTest).
-    std::atomic<u32> test{};
-    std::vector<u32> tests{};
-    size_t test_at{};
-    bool raced{}, race_ran{}; ///< a race ran before; it ran in the last picture
-    std::optional<std::chrono::steady_clock::time_point> test_due{};
     enum First : u32 { Opened, Lane, Alone, Shared, Closed };
     std::atomic<u32> firsts{}; ///< those the log knows of
 
@@ -185,8 +150,6 @@ struct Liverpool::Sections {
     u32 depth_use{}, mrt_mask{}, pass_key{};
     SectionCut bad_target{}; ///< why no section draws into these targets
     bool plain_display{}; ///< PERF-SGT-528: asked each picture
-    bool share_turns{};     ///< SHADGT_SHARE_DISPLAY=4, always with as many recorders: every other 16 pictures without
-    bool share_now{true};
     const bool share_depth_alone = [] {
         const char* const env = std::getenv("SHADGT_SHARE_DISPLAY");
         return !(env && (*env == '0' || *env == '2'));
@@ -194,8 +157,6 @@ struct Liverpool::Sections {
     bool smooth_mirror{}; ///< the wet road's mirror is drawn into pictures of our own (FEAT-SGT-511); off, it is a pass like others, and a long one
     std::array<u16, 256> lengths{}; ///< by pass_key: the draws it had last time
     u64 frame{~u64{0}}, pushed{};
-    u32 lead{512};
-    u32 lead_alone{}; ///< of one recorder, in its turns
     KeepClose keep;
     std::vector<u32> next_delta; ///< PERF-SGT-554: the next draw's
     FrameTurns turns{2, 16};
@@ -206,18 +167,7 @@ struct Liverpool::Sections {
 #endif
     std::array<u64, size_t(SectionCut::Count)> cuts{};
     std::array<u64, size_t(SectionCut::Count)> away{}; ///< draws that never came near a section, by reason
-    std::array<std::pair<const void*, u64>, 24> cutters{}; ///< places in the code whose jobs ended sections, and how often
-    void NoteCutter(const void* from) noexcept {
-        for (auto& [at, count] : cutters) {
-            if (at == nullptr) at = from;
-            if (at == from) {
-                ++count;
-                return;
-            }
-        }
-    }
     u64 opened{}, no_slot{}, ordinary{}, told_draws{};
-    u64 waits_over{}, waits_with_writes{}, waits_to_write{}; ///< waits inside a section that were over: it went on, or not
     std::chrono::steady_clock::time_point told{};
     u64 on_frames{}; ///< with several recorders, since the last line in the log
 
@@ -268,10 +218,27 @@ static void Add(std::atomic<u64>& counter, u64 more) { // one writer
     counter.store(counter.load(std::memory_order_relaxed) + more, std::memory_order_relaxed);
 }
 
+/// PERF-SGT-575 (SHADGT_SECTION_FETCH=0: off): the draws outside of shared passes have asked for ahead what they have with one recorder
+/// (PERF-GT7-424, 921, 925): the pipeline's lines, the recorder's copy of the stages' infos, their user data and the vertex V#s.
+static bool FetchesAll() {
+    READ_ONCE(bool, on_once);
+    return on_once([] {
+        const char* const env = std::getenv("SHADGT_SECTION_FETCH");
+        return !(env && env[0] == '0');
+    });
+}
+
+/// The same for each (only its members' places are asked): worked out once.
+static u64 LinesOfAPipeline(const Vulkan::GraphicsPipeline& pipeline) {
+    static constinit std::atomic<u64> known{};
+    u64 lines = known.load(std::memory_order_relaxed);
+    if (lines == 0) [[unlikely]] known.store(lines = pipeline.LinesOfADraw(), std::memory_order_relaxed);
+    return lines;
+}
+
 // The command thread.
 
 void Liverpool::RecordJob(Common::UniqueFunction<void>&& draw, bool compute, bool direct_draw, const IndirectSgprs* indirect) {
-    SLOW_TURN(Commands); // DIAG-SGT-531
 #ifdef RYGT_REPLAY
     Vulkan::ReplayTest::Slow(Vulkan::ReplayTest::Stage::Commands); // DIAG-SGT-522
 #endif
@@ -334,13 +301,10 @@ SectionCut Liverpool::CutByRegisters(bool direct_draw) {
         // PERF-SGT-528: what writes no colour does not draw into the display that is still set from before (a shadow map's 122 draws in GT7's race), and
         // on a plain screen the HUD's 320 are draws like others.
         const bool draws_there = (regs.color_target_mask.raw & 0xf) != 0;
-        s.bad_target = cb && Ryty::IsDisplayAddress(cb.Address()) && (draws_there ? !s.plain_display : !(s.share_depth_alone && s.share_now))
+        s.bad_target = cb && Ryty::IsDisplayAddress(cb.Address()) && (draws_there ? !s.plain_display : !s.share_depth_alone)
                            ? SectionCut::Display
-                       : (s.smooth_mirror || (s.test & 8) != 0) && Vulkan::SmoothMirror::Is(regs) ? SectionCut::SmoothMirror
-                       : (s.test & 16) != 0 && cb && cb.NumSamples() > 1 && last_cb_extent[0].width <= 1024 &&
-                               last_cb_extent[0].height <= 600
-                           ? SectionCut::SmallSamples
-                           : SectionCut::None;
+                       : s.smooth_mirror && Vulkan::SmoothMirror::Is(regs) ? SectionCut::SmoothMirror
+                                                                           : SectionCut::None;
     }
     return s.bad_target;
 }
@@ -350,6 +314,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
     auto& s = *sections;
     if (s.state == Sections::State::NotStarted && rasterizer && rasterizer->Native()) StartSections();
     if (s.state == Sections::State::Running && frames_decoded != s.frame) SectionFrame();
+    JOB_LOG(Frame(u32(frames_decoded), curr_qid)); // DIAG-SGT-522
     if (!s.on || !rasterizer->SelectsPipelinesAhead()) {
         if (s.on) {
             EndSection(SectionCut::NoPipeline);
@@ -361,7 +326,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
     if (compute) {
         if (curr_qid <= 0) {
             EndSection(SectionCut::Dispatch);
-        } else if (TooMuchBehind() || (s.test & 2) != 0) {
+        } else if (TooMuchBehind()) {
             EndSection(SectionCut::Behind);
         } else if (s.open) {
             ChooseCullLane();
@@ -370,13 +335,11 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
                 PushLaneDispatch(std::move(draw), direct_draw);
                 return;
             }
-            UrgentJob();
         }
         if (!s.open) PayMain(); // (the fast lane takes no marks)
         RecordDraw(std::move(draw), compute, direct_draw, indirect);
         return;
     }
-    LIST_COUNT(Draw(regs)); // DIAG-SGT-522
     NoteMarks();
     if (const SectionCut cut = CutByRegisters(direct_draw); cut != SectionCut::None) {
         ++s.away[size_t(cut)];
@@ -462,7 +425,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         }
         ++s.pushed;
         section.Push(std::move(job)); // `job` is now what lay there
-        if (section.Full() || section.Chunks() >= s.most_chunks) EndSection(SectionCut::Full);
+        if (section.Full()) EndSection(SectionCut::Full);
         GiveBack(job);
     } else {
         PayMain();
@@ -472,17 +435,11 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
     }
     TakeBackDraws(4);
     // PERF-SGT-554: the next draw's registers go where a recorder has just read, or read a long time ago: asked for a draw ahead.
-    if (s.next_delta = delta_recycler.Take(); s.next_delta.capacity() != 0 SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::NextBefore))) {
+    if (s.next_delta = delta_recycler.Take(); s.next_delta.capacity() != 0) {
         for (size_t at = 0; at < 320; at += 64) Common::FetchWrite(reinterpret_cast<const char*>(s.next_delta.data()) + at);
     }
     if (read_ahead_states) OfferDrawState(sequence, pipeline != nullptr);
     ReportDrawPipe();
-}
-
-/// A job in the fast lane while a section is open. The main recorder looks at that lane between two jobs of its own only, so the section
-/// ends (SHADGT_RECORDERS_TEST: 64).
-void Liverpool::UrgentJob() noexcept {
-    if (sections && sections->open && (sections->test & 64) != 0) EndSection(SectionCut::Behind);
 }
 
 /// The graphics queue may stand still in the middle of a pass while the compute queues hand over their jobs. The main recorder
@@ -506,16 +463,9 @@ void Liverpool::CutAtWait(const PM4CmdWaitRegMem& wait) noexcept {
     // stands for behind the section.
     if (sections->open && !vo_port->IsVoLabel(wait.Address<const u64*>()) && wait.Test(regs.reg_array)) {
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (rasterizer->Native()->HasPendingRegionWrites()) {
-            ++sections->waits_with_writes;
-        } else if (LabelToBeWritten(wait)) {
-            ++sections->waits_to_write;
-        } else {
-            ++sections->waits_over;
-            return;
-        }
+        if (!rasterizer->Native()->HasPendingRegionWrites() && !LabelToBeWritten(wait)) return;
     }
-    CutSection(__builtin_return_address(0));
+    CutSection();
 }
 
 /// What the recorders have to do and can get at: not what stands behind an open section.
@@ -525,10 +475,9 @@ u64 Liverpool::JobsWithinReach() const noexcept {
     return (done < until ? until - done : 0) + (s.pushed - s.recorded.load(std::memory_order_acquire));
 }
 
-void Liverpool::CutSection(const void* from) noexcept {
+void Liverpool::CutSection() noexcept {
     if (!sections) return;
     if (curr_qid <= 0) {
-        if (sections->log && sections->open) sections->NoteCutter(from ? from : __builtin_return_address(0));
         EndSection(SectionCut::OtherJob);
     } else if (TooMuchBehind()) {
         EndSection(SectionCut::Behind);
@@ -556,7 +505,6 @@ void Liverpool::EndSectionAtFault() noexcept {
 
 bool Liverpool::OpenSection() {
     auto& s = *sections;
-    if ((s.test & 4) != 0) return false;
     TELL_FIRST(Opened, "section opened by the command thread");
     SectionSlot& slot = *s.slots[s.next_slot % Sections::Slots];
     if (!slot.section.Idle()) { // never waited for: these draws go the ordinary way
@@ -578,6 +526,7 @@ bool Liverpool::OpenSection() {
     slot.section.Open(s.recorders - 1);
     s.used[s.used_to++ % Sections::Slots] = &slot;
     ++s.opened;
+    JOB_LOG(Kind('s', curr_qid)); // DIAG-SGT-522
     draw_pipe->Push([this, &slot] { RunSection(slot); });
     s.jobs_at_open = draw_pipe->PushedJobs();
     s.open = &slot; // (not before: that Push may wait for room, which comes, as nobody is in this section yet)
@@ -621,6 +570,7 @@ void Liverpool::PushLaneDispatch(Common::UniqueFunction<void>&& draw, bool direc
         picked = rasterizer->SelectComputePipelineAhead();
         if (picked) rasterizer->HashDrawPagesAhead(*picked, epoch);
     }
+    JOB_LOG(Kind('c', curr_qid, GetCsRegs().Address<VAddr>())); // DIAG-SGT-522
     draw_pipe->Push([this, cs = GetCsRegs(), picked = std::move(picked), draw = std::move(draw), epoch]() mutable {
         const ComputeProgram before = std::exchange(recorder->cs, cs);
         rasterizer->SetDrawRepeats(false, ~u64{0});
@@ -636,12 +586,25 @@ void Liverpool::PushLaneDispatch(Common::UniqueFunction<void>&& draw, bool direc
 
 /// A suitable draw outside of sections: a job of its own, as RecordDraw makes it.
 void Liverpool::PushOrdinary(SectionDraw&& job) {
-    std::pair<const void*, size_t> front{}, stages{};
+    std::pair<const void*, size_t> front{}, stages{}, vertices{};
+    std::array<std::pair<const void*, size_t>, 2> data{};
+    const Vulkan::GraphicsPipeline* pipeline = nullptr;
     if (const auto* const chosen = job.selected.get()) {
         using Selected = Vulkan::Rasterizer::SelectedPipeline;
         const auto spans = Vulkan::SpansOf(chosen->present);
         front = {chosen, offsetof(Selected, stages) + spans.front * sizeof(chosen->stages[0])};
         if (spans.count != 0) stages = {&chosen->stages[spans.from], spans.count * sizeof(chosen->stages[0])};
+        if (FetchesAll()) { // PERF-SGT-575
+            pipeline = chosen->pipeline;
+            if (chosen->has_vertices) {
+                vertices = {&chosen->vertices, offsetof(Vulkan::Rasterizer::SelectedVertices, sharps) + chosen->vertices.count * sizeof(AmdGpu::Buffer)};
+            }
+            u32 hints = 0;
+            for (u32 left = chosen->present & ((1u << Shader::MaxStageTypes) - 1); left != 0 && hints < data.size(); left &= left - 1) {
+                const auto& stage = chosen->stages[std::countr_zero(left)];
+                if (!stage.flattened.empty()) data[hints++] = {stage.flattened.data(), std::min<size_t>(stage.flattened.size() * sizeof(u32), 1024)};
+            }
+        }
     }
     const void* const delta_at = job.delta.data();
     const size_t delta_bytes = std::min<size_t>(job.delta.size() * sizeof(u32), 512);
@@ -658,6 +621,15 @@ void Liverpool::PushOrdinary(SectionDraw&& job) {
     if (front.first) work.SetPrefetchHint(0, front.first, front.second);
     if (stages.first) work.SetPrefetchHint(5, stages.first, stages.second);
     work.SetPrefetchHint(1, delta_at, delta_bytes);
+    if (vertices.first) work.SetPrefetchHint(4, vertices.first, vertices.second);
+    for (u32 i = 0; i < data.size(); ++i) {
+        if (data[i].first) work.SetPrefetchHint(2 + i, data[i].first, data[i].second);
+    }
+    if (pipeline) {
+        const u64 lines = LinesOfAPipeline(*pipeline);
+        work.SetPrefetchLines(pipeline, lines, &Vulkan::GraphicsPipeline::AskStages);
+    }
+    JOB_LOG(Kind('d', curr_qid)); // DIAG-SGT-522
     draw_pipe->Push(std::move(work));
 }
 
@@ -712,27 +684,51 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
     view.SetSelectedPipeline(nullptr);
 }
 
-/// The draws of a chunk; two are asked for ahead, as they were written on the command thread's core.
+/// The draws of a chunk; three are asked for ahead, as they were written on the command thread's core: each step reads what the one a draw
+/// before it asked for. PERF-SGT-575: as much as for an ordinary draw.
 template <typename Run>
 static void ForEachDraw(DrawnSection::Chunk& chunk, Run&& run) {
+    using Selected = Vulkan::Rasterizer::SelectedPipeline;
+    const bool all = FetchesAll();
+    const u64 lines = chunk.count != 0 && chunk.jobs[0].selected && chunk.jobs[0].selected->pipeline ? LinesOfAPipeline(*chunk.jobs[0].selected->pipeline) : 0;
     const auto ask = [](const void* at, size_t bytes) {
-        for (size_t offset = 0; at && offset < bytes; offset += 64) {
-            _mm_prefetch(static_cast<const char*>(at) + offset, _MM_HINT_T0);
+        const auto from = reinterpret_cast<uintptr_t>(at);
+        for (uintptr_t line = from & ~uintptr_t{63}; at && line < from + bytes; line += 64) _mm_prefetch(reinterpret_cast<const char*>(line), _MM_HINT_T0);
+    };
+    const auto third_next = [&](u32 at) { // the selection's first two lines
+        if (at < chunk.count) ask(chunk.jobs[at].selected.get(), 128);
+    };
+    const auto second_next = [&](u32 at) { // they are there: its stages, its pipeline, its registers
+        if (at >= chunk.count) return;
+        const SectionDraw& job = chunk.jobs[at];
+        ask(job.delta.data(), std::min<size_t>(job.delta.size() * sizeof(u32), 512));
+        const Selected* const chosen = job.selected.get();
+        if (!chosen) return;
+        const auto spans = Vulkan::SpansOf(chosen->present);
+        ask(chosen->stages.data(), spans.front * sizeof(chosen->stages[0]));
+        if (spans.count != 0) ask(&chosen->stages[spans.from], spans.count * sizeof(chosen->stages[0]));
+        if (!all) return;
+        if (chosen->has_vertices) ask(&chosen->vertices, 128);
+        if (const char* const pipeline = reinterpret_cast<const char*>(chosen->pipeline)) {
+            for (u64 left = lines; left != 0; left &= left - 1) Common::FetchRead(pipeline + 64 * std::countr_zero(left));
         }
     };
+    const auto next = [&](u32 at) { // those as well: the user data behind the stages, this recorder's infos behind the pipeline
+        if (at >= chunk.count || !all) return;
+        const Selected* const chosen = chunk.jobs[at].selected.get();
+        if (!chosen) return;
+        for (u32 left = chosen->present & ((1u << Shader::MaxStageTypes) - 1); left != 0; left &= left - 1) {
+            const auto& stage = chosen->stages[std::countr_zero(left)];
+            ask(stage.flattened.data(), std::min<size_t>(stage.flattened.size() * sizeof(u32), 512));
+        }
+        if (chosen->has_vertices && chosen->vertices.count > 7) ask(reinterpret_cast<const char*>(&chosen->vertices) + 128, std::min<size_t>((chosen->vertices.count - 7) * sizeof(AmdGpu::Buffer), 256));
+        if (chosen->pipeline) Vulkan::GraphicsPipeline::AskStages(chosen->pipeline);
+    };
+    third_next(1), third_next(2);
     for (u32 i = 0; i < chunk.count; ++i) {
-        if (i + 2 < chunk.count) {
-            const SectionDraw& later = chunk.jobs[i + 2];
-            ask(later.selected.get(), 128);
-            ask(later.delta.data(), std::min<size_t>(later.delta.size() * sizeof(u32), 512));
-        }
-        if (i + 1 < chunk.count) {
-            if (const auto* const chosen = chunk.jobs[i + 1].selected.get()) {
-                const auto spans = Vulkan::SpansOf(chosen->present);
-                ask(chosen->stages.data(), spans.front * sizeof(chosen->stages[0]));
-                if (spans.count != 0) ask(&chosen->stages[spans.from], spans.count * sizeof(chosen->stages[0]));
-            }
-        }
+        third_next(i + 3);
+        second_next(i + 2);
+        next(i + 1);
         run(chunk.jobs[i]);
     }
 }
@@ -742,8 +738,8 @@ void Liverpool::RecordSectionChunk(SectionSlot& slot, void* taken, RecorderState
     auto& chunk = *static_cast<DrawnSection::Chunk*>(taken);
     auto& native = *view.Native();
     const u64 since = s.log ? __rdtsc() : 0;
+    [[maybe_unused]] const u64 log_from = JOB_LOG_NOW(); // DIAG-SGT-522
     const u32 count = chunk.count;
-    SLOW_TURN(OfRecorder(who), count); // DIAG-SGT-531
     RYTY_DELAY(1); // DIAG-SGT-522
     native.BeginChunk(chunk.number);
     ForEachDraw(chunk, [&](SectionDraw& job) { RunSectionDraw(job, state, view, true); });
@@ -753,6 +749,7 @@ void Liverpool::RecordSectionChunk(SectionSlot& slot, void* taken, RecorderState
         Add(s.counts[who].draws, count);
         Add(s.counts[who].ticks, __rdtsc() - since);
     }
+    JOB_LOG(Chunk(who, count, log_from)); // DIAG-SGT-522
     s.recorded.fetch_add(count, std::memory_order_release);
     slot.section.Finish(chunk, range.ring, range.from, range.to); // neither it nor what this recorder noted is touched again
 }
@@ -806,7 +803,7 @@ void Liverpool::RunSection(SectionSlot& slot) { // the main recorder: one job of
         s.report_due.store(2, std::memory_order_release);
     }
     const u64 before_open = s.log ? __rdtsc() : 0;
-    const bool shared = (s.test & 1) == 0 && !section.EndedWithin(1) && native.OpenSection(ReplayOf(section)); // false: nothing is open
+    const bool shared = !section.EndedWithin(1) && native.OpenSection(ReplayOf(section)); // false: nothing is open
     if (shared) {
         TELL_FIRST(Shared, "section shared by the recorders");
     } else {
@@ -820,31 +817,27 @@ void Liverpool::RunSection(SectionSlot& slot) { // the main recorder: one job of
     if (shared) {
         native.JoinSection();
         if (s.log) Add(mine.open_ticks, __rdtsc() - before_open);
-        const auto ticks_of = [](std::chrono::steady_clock::duration time) {
-            return u64(std::chrono::duration<double, std::micro>(time).count() * TicksAUs());
-        };
         u32 draws = 0;
         auto since = std::chrono::steady_clock::now();
         u32 looks = 0;
+        u64 look_from = Common::WaitClock();
         // The command thread may be waiting for something only this thread does: then the section ends here.
         const auto stop = [&] {
             if ((++looks & 63) != 0) return false;
             return draw_pipe->HasUrgent() || std::chrono::steady_clock::now() - since > std::chrono::microseconds{200};
         };
-        // SHADGT_RECORDERS_TEST: 128: a job the game waits for is not kept until all draws handed over are recorded. This recorder has the
-        // rest of them alone then, and looks at the fast lane after each.
-        const bool let_past = (s.test & 128) != 0;
-        while (auto* const chunk = section.TakeOrCut(stop, [&] { return let_past && draw_pipe->FastIsDue(); })) {
-            if (looks != 0) Common::thread_waits.recorder_chunk.fetch_add(ticks_of(std::chrono::steady_clock::now() - since), std::memory_order_relaxed);
+        while (auto* const chunk = section.TakeOrCut(stop)) {
+            Common::AddWait(Common::thread_waits.recorder_chunk, (Common::WaitClock() - look_from) * u64(looks != 0));
             draws += chunk->count;
             RecordSectionChunk(slot, chunk, *recorder, *rasterizer, 0);
             since = std::chrono::steady_clock::now();
+            look_from = Common::WaitClock();
             looks = 0;
         }
         const u64 from = s.log ? __rdtsc() : 0;
         const u32 chunks = section.WaitRecorded();
         if (s.log) Add(mine.wait_ticks, __rdtsc() - from);
-        if (s.log) Common::thread_waits.recorder_ends.fetch_add(__rdtsc() - from, std::memory_order_relaxed);
+        if (s.log) Common::AddWait(Common::thread_waits.recorder_ends, __rdtsc() - from);
         u32 all = 0;
         for (u32 i = 0; i < chunks; ++i) all += section.DrawsOf(i);
         const u64 before_close = s.log ? __rdtsc() : 0;
@@ -935,7 +928,12 @@ bool Liverpool::IsSectionHelper(std::thread::id id) const noexcept {
 
 void Liverpool::MakeSections() {
     const u32 asked = Common::RecordersAsked();
-    if (asked < 2) return;
+    if (asked < 2) {
+        if (const char* const more = std::getenv("SHADGT_RECORDERS"); more && std::strtoul(more, nullptr, 10) > 1) {
+            LOG_WARNING(Render, "PERF-SGT-516 (SHADGT_RECORDERS): one recorder, because a headset is asked for");
+        }
+        return;
+    }
     sections = new Sections;
     // Never wait for the main recorder while it waits in a section for more.
     draw_pipe->SetFullHook([this] { EndSection(SectionCut::Behind); });
@@ -950,44 +948,18 @@ void Liverpool::MakeSections() {
         if (!std::ranges::contains(sections->arms, count) && sections->arms.size() < FrameTurns::MaxArms) sections->arms.push_back(count);
     }
     std::ranges::sort(sections->arms);
-    if (const char* at = std::getenv("SHADGT_READ_AHEAD_TURNS"); at && std::strchr(at, ',') && sections->arms.size() == 1) { // "5000,0"
-        for (; at && sections->windows.size() < FrameTurns::MaxArms; at = std::strchr(at, ',')) {
-            if (*at == ',') ++at;
-            sections->windows.push_back(u32(std::strtoul(at, nullptr, 10)));
-        }
-    }
-    read_ahead_in_turns = !sections->windows.empty();
-    const char* const share = std::getenv("SHADGT_SHARE_DISPLAY");
-    sections->share_turns = share && *share == '4' && sections->arms.size() == 1 && sections->windows.empty();
-    for (const char* at = std::getenv("SHADGT_RECORDERS_LEAD"); at && *at && sections->leads.size() < FrameTurns::MaxArms;) { // "512", "256,512,1024"
-        char* end = nullptr;
-        const u32 value = u32(std::strtoul(at, &end, 10));
-        if (end == at) break;
-        sections->leads.push_back(std::clamp(value, 64u, 2048u)); // (the pipe holds 4,096 jobs)
-        at = *end == ',' ? end + 1 : "";
-    }
-    if (sections->leads.size() > 1 && (sections->arms.size() > 1 || !sections->windows.empty() || sections->share_turns)) sections->leads.resize(1); // other turns come first
-#ifdef RYGT_SLOW_TURNS
-    sections->slow_turns = SlowTurns::Asked() != 0 && sections->arms.size() == 1 && sections->windows.empty() && !sections->share_turns && sections->leads.size() < 2;
-#endif
-    sections->in_turns = sections->Turns() > 1;
-    sections->turns = FrameTurns{sections->Turns(), 16};
-    sections->pairs = TurnPairs{16, sections->Turns()};
+    const u32 arms = u32(sections->arms.size());
+    sections->in_turns = arms > 1;
+    sections->turns = FrameTurns{arms, 16};
+    sections->pairs = TurnPairs{16, arms};
     const char* const log = std::getenv("SHADGT_RECORDERS_LOG");
     sections->log = log && log[0] == '1';
-    const char* const test = std::getenv("SHADGT_RECORDERS_TEST");
-    for (const char* at = test ? test : ""; *at;) {
-        char* end = nullptr;
-        const u32 value = u32(std::strtoul(at, &end, 10));
-        if (end == at) break;
-        sections->tests.push_back(value);
-        at = *end == ',' ? end + 1 : "";
-    }
-    if (!sections->tests.empty()) sections->test = sections->tests.front();
     if (const char* const lead_env = std::getenv("SHADGT_DRAW_PIPE_LEAD"); lead_env && *lead_env) {
         sections->lead = lead.most[0] == 0 ? 1u << 20 : std::max(lead.most[0], 64u);
     }
-    if (!sections->leads.empty()) sections->lead = sections->leads[0];
+    if (const char* const own = std::getenv("SHADGT_RECORDERS_LEAD"); own && *own) {
+        sections->lead = std::clamp(u32(std::strtoul(own, nullptr, 10)), 64u, 2048u); // (the pipe holds 4,096 jobs)
+    }
     sections->lead_alone = lead.most[0];
 }
 
@@ -995,10 +967,8 @@ void Liverpool::StartSections() { // at the first draw: the renderer is made by 
     auto& s = *sections;
     SyncRecorder("sections");
     const auto why = [&]() -> const char* {
-        if (!Common::IsGt7()) return "it is not GT7";
         if (!Vulkan::NativeModeRequested()) return "there is no native renderer";
         if (!Common::BindlessOn()) return "there is no bindless";
-        if (Common::VrAsked()) return "a headset is asked for";
         if (draw_pipe->HasStage()) return "the buffer stage is on";
         if (early_fences_mode || early_fences_pending) return "early fences are on";
         if (Vulkan::NativeRenderer::PreparedOn()) return "prepared draws are on";
@@ -1010,6 +980,7 @@ void Liverpool::StartSections() { // at the first draw: the renderer is made by 
     }();
     if (why) {
         s.state = Sections::State::Refused;
+        Common::recorders_refused = true;
         LOG_WARNING(Render, "PERF-SGT-516 (SHADGT_RECORDERS): one recorder, because {}", why);
         return;
     }
@@ -1044,71 +1015,21 @@ std::array<u64, 10> Liverpool::WaitsOf() {
             read(w.commands_dry), read(w.commands_chunk)};
 }
 
-[[gnu::noinline]] void Liverpool::NextTest(std::chrono::steady_clock::time_point now) {
-    auto& s = *sections;
-    const bool runs = Vulkan::RytyRaceRunning();
-    if (runs && !s.race_ran) {
-        if (std::exchange(s.raced, true)) {
-            s.test_due = now + std::chrono::seconds{5};
-        } else {
-            LOG_WARNING(Render, "PERF-SGT-516 test: SHADGT_RECORDERS_TEST is {} until the first pause is over", s.tests[0]);
-        }
-    }
-    s.race_ran = runs;
-    if (!runs || !s.test_due || now < *s.test_due) return;
-    s.test_due.reset();
-    EndSection(SectionCut::Turn);
-    s.test = s.tests[++s.test_at % s.tests.size()];
-    LOG_WARNING(Render, "PERF-SGT-516 test: from frame {} on SHADGT_RECORDERS_TEST is {}, for pause {}", frames_decoded, s.test.load(),
-                s.test_at + 1);
-}
-
 void Liverpool::SectionFrame() {
     auto& s = *sections;
     s.frame = frames_decoded;
-    LIST_COUNT(Tell(frames_decoded)); // DIAG-SGT-522
     const auto now = std::chrono::steady_clock::now();
-    if (s.tests.size() > 1) NextTest(now);
     s.on_frames += s.on; // the one that just ended
     const u32 arm = s.in_turns ? s.turns.Begin(frames_decoded, now) : 0;
-#ifdef RYGT_SLOW_TURNS
-    SlowTurns::g_frame.store(frames_decoded, std::memory_order_relaxed);
-    SlowTurns::g_ticks.store(u64(SlowTurns::Asked() * TicksAUs()), std::memory_order_relaxed);
-    SlowTurns::g_stage.store(s.slow_turns ? SlowTurns::StageOf(arm) : 0, std::memory_order_relaxed);
-#ifdef RYGT_REPLAY
-    if (s.slow_turns) { // (the replay has no log) by turn: what was added, how long its pictures took
-        static std::chrono::steady_clock::time_point began{};
-        static u64 before = 0;
-        if (frames_decoded % 16 == 3) began = now, before = SlowTurns::g_added[arm].load();
-        if (frames_decoded % 16 == 15) {
-            if (std::chrono::duration<double, std::milli>(now - began).count() < 12 * 40) ++SlowTurns::g_quiet_turns; // the flight itself
-            const double added = double(SlowTurns::g_added[arm].load() - before) / 12;
-            std::fprintf(stderr, "[slow] picture %llu, %s: %.3f a picture, pictures of %.2f ms\n", (unsigned long long)frames_decoded, SlowTurns::Names[SlowTurns::StageOf(arm)], arm == SlowTurns::Card ? added : added / TicksAUs() / 1000,
-                         std::chrono::duration<double, std::milli>(now - began).count() / 12);
-        }
-    }
-#endif
-#endif
-    const bool share = !s.share_turns || arm == 1;
-    if (const bool plain = share && Vulkan::NativeRenderer::PlainDisplay(); plain != s.plain_display || share != s.share_now) {
+    if (const bool plain = Vulkan::NativeRenderer::PlainDisplay(); plain != s.plain_display) {
         EndSection(SectionCut::Display);
-        s.plain_display = plain, s.share_now = share, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
+        s.plain_display = plain, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
     }
-    if (!s.windows.empty()) read_ahead_window = int(s.windows[arm]);
-    if (s.leads.size() > 1) s.lead = s.leads[arm]; // PERF-SGT-549
-    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns && !s.slow_turns && s.leads.size() < 2 ? s.arms[arm] : s.arms[0];
+    const u32 together = s.in_turns ? s.arms[arm] : s.recorders;
     if (s.on && together != s.together) EndSection(SectionCut::Turn);
     s.together = together;
     const bool on = together > 1;
     if (lead.count < 2) lead.now = on && s.lead_alone != 0 ? std::max(s.lead / 2, s.lead_alone) : s.lead_alone; // PERF-SGT-549
-#ifdef RYGT_SLOW_TURNS
-    if (s.slow_turns) { // DIAG-SGT-531: numbers that were never compared
-        const bool shorter = SlowTurns::Is(SlowTurns::ShorterPasses), further = SlowTurns::Is(SlowTurns::Further);
-        s.long_run = shorter ? 16 : 32, s.worth_it = shorter ? 24 : 48;
-        s.lead = further ? 768 : 512;
-        lead.now = SlowTurns::Is(SlowTurns::FewerJobs) ? 128 : s.lead / 2;
-    }
-#endif
     if (on != s.on) {
         EndSection(SectionCut::Turn);
         if (on) {
@@ -1122,14 +1043,7 @@ void Liverpool::SectionFrame() {
     }
 #ifdef _WIN32
     if (s.log && s.in_turns && frames_decoded % 16 == 0 && frames_decoded >= 16) {
-        s.loads.TurnEnded(u32((frames_decoded - 1) / 16 % s.Turns()), 16, WaitsOf());
-#if defined(RYGT_SLOW_TURNS) && defined(RYGT_REPLAY)
-        if (const u32 quiet = SlowTurns::g_quiet_turns; quiet == 1) {
-            s.loads.Begin();
-        } else if (quiet % 2 == 1) { // as many turns of each
-            for (u32 i = 0; i < s.Turns(); ++i) std::fprintf(stderr, "[load] %u turns, %s: %s\n", quiet - 1, s.ArmName(i).c_str(), s.loads.Tell(i, TicksAUs() * 1000, 40).c_str());
-        }
-#endif
+        s.loads.TurnEnded(u32((frames_decoded - 1) / 16 % s.arms.size()), 16, WaitsOf());
     }
 #endif
     if (s.in_turns) {
@@ -1137,14 +1051,7 @@ void Liverpool::SectionFrame() {
         if (const auto arms = s.turns.Take(now, std::chrono::seconds{10})) {
             const auto pairs = s.pairs.Take();
             const auto& one = (*arms)[0];
-#ifdef RYGT_SLOW_TURNS
-            for (u32 i = 1; s.slow_turns && SlowTurns::Only().count == 0 && i < SlowTurns::Turns(); ++i) {
-                const double frames = double(std::max<u64>((*arms)[i].frames * 16 / 13, 1)), added = double(SlowTurns::g_added[i].exchange(0));
-                LOG_WARNING(Render, "DIAG-SGT-531 {}: {:.3f} {} a picture", SlowTurns::Names[i], i == SlowTurns::Card ? added / frames : added / TicksAUs() / 1000 / frames,
-                            i == SlowTurns::Card ? "fills" : "ms");
-            }
-#endif
-            for (u32 i = 1; i < s.Turns(); ++i) {
+            for (u32 i = 1; i < s.arms.size(); ++i) {
                 const auto& several = (*arms)[i];
                 LOG_WARNING(Render, "PERF-SGT-516 turns in 10 s: ms a frame (frames): {} {:.3f} ({}), {} {:.3f} ({}); "
                                     "difference {:+.3f} +- {:.3f} over {} pairs of turns; turns with a hitch {} and {}",
@@ -1153,9 +1060,11 @@ void Liverpool::SectionFrame() {
                             pairs[i].hitches);
             }
 #ifdef _WIN32
-            for (u32 i = 0; s.log && i < s.Turns(); ++i) {
+            for (u32 i = 0; s.log && i < s.arms.size(); ++i) {
                 LOG_WARNING(Render, "PERF-SGT-516, processor time, ms a frame, {}: {}", s.ArmName(i), s.loads.Tell(i, TicksAUs() * 1000));
-                LOG_WARNING(Render, "PERF-SGT-516, waiting, ms a frame, {}: {}", s.ArmName(i), s.loads.TellWaits(i, TicksAUs() * 1000));
+                if constexpr (Common::CountsWaits) {
+                    LOG_WARNING(Render, "PERF-SGT-516, waiting, ms a frame, {}: {}", s.ArmName(i), s.loads.TellWaits(i, TicksAUs() * 1000));
+                }
             }
 #ifndef RYGT_REPLAY // (it counts a flight as a whole)
             if (s.log) s.loads.Begin();
@@ -1205,16 +1114,6 @@ void Liverpool::SectionFrame() {
     }
     LOG_WARNING(Render, "PERF-SGT-516, a frame, draws turned away because of{}", away);
     LOG_WARNING(Render, "PERF-SGT-516, the renderer, over these {:.0f} frames: {}", frames, s.native_report);
-#ifdef _WIN32
-    std::string cutters;
-    for (auto& [at, count] : s.cutters) {
-        if (at) cutters += fmt::format(" {:#x} {:.2f},", reinterpret_cast<uintptr_t>(at) - reinterpret_cast<uintptr_t>(&__ImageBase), count / frames);
-    }
-    s.cutters = {};
-    LOG_WARNING(Render, "PERF-SGT-516, places in the module whose jobs ended them, a frame:{}; waits that were over: {:.2f} went by, {:.2f} "
-                        "after writes of the CPU, {:.2f} with the label to be written again", cutters,
-                std::exchange(s.waits_over, 0) / frames, std::exchange(s.waits_with_writes, 0) / frames, std::exchange(s.waits_to_write, 0) / frames);
-#endif
     s.told = now;
 }
 

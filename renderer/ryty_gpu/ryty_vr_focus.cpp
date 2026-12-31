@@ -4573,7 +4573,7 @@ bool FocusWanted() {
         if (std::getenv("SHADGT_VR_FOCUS_TEST")) return true;
 #endif
         const char* const env = std::getenv("SHADGT_VR_FOCUS");
-        return env && env[0] == '1';
+        return Common::VrAsked() && env && env[0] == '1'; // FIX-GT7-1300: on the monitor the setting may be left on
     }();
     return wanted;
 }

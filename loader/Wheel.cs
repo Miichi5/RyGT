@@ -49,8 +49,11 @@ namespace RyGT
 
         // FEAT-RT-031: the models the game can be told it has (wheel settings "Present"); the game
         // uses that model's own force feedback driver and button layout.
-        public static readonly string[] PresentNames = { "Fanatec direct drive", "Logitech G29", "Thrustmaster T300RS (experimental)" };
-        internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d" };
+        public static readonly string[] PresentNames = { "Fanatec direct drive", "Logitech G29", "Thrustmaster T300RS (experimental)", "MOZA (experimental)" };
+        internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d", "346e:0004" };
+        // FEAT-RT-177: only GT7 1.73 has it, so it is offered there alone.
+        internal const int PresentMoza = 3;
+        internal static string[] PresentNamesFor(bool moza) { return moza ? PresentNames : PresentNames.Take(PresentMoza).ToArray(); }
         internal const string T300ModeHint = "For the T300RS profile, keep the physical wheel in PS3/PC mode.";
 
         // FEAT-RT-176: the model that suits the picked wheel. A Logitech and a T300RS are what they are, so the game's buttons
@@ -140,8 +143,8 @@ namespace RyGT
         }
 
         // ryty-wheel.ini's settings.
-        public int Rotation = 900, Gain = 100, Damping = 10, Detail = 0, Smoothing = 50, Feel = 50, PedalDeadzone = 2, Present;
-        public bool InvertForces, PadIsWheel, RestartForce;
+        public int Rotation = 900, Gain = 100, Damping = 10, Detail = 0, Smoothing = 50, Vibration = 200, Feel = 0, PedalDeadzone = 2, Present;
+        public bool InvertForces, PadIsWheel, RestartForce, MenuSpring;
 
         /// FEAT-RT-176: what a device can be picked as; also the settings' names in ryty-wheel.ini.
         public enum Role { Device, Pedals, Shifter }
@@ -509,6 +512,9 @@ namespace RyGT
             return Math.Max(0, Math.Min(1000, value));
         }
 
+        /// A resting position this close to the middle is a centred axis to the game (CentredRestLimit in WheelInput.cpp).
+        const int CentredRest = 8000;
+
         /// How far the game sees a pedal pressed, 0 to 1000 (pedalAmount in WheelInput.cpp): from where it rests, high or low.
         int PedalTravel(int value, int rest, bool invert)
         {
@@ -633,7 +639,13 @@ namespace RyGT
                         int moved = device.Axes[axis] - start[axis];
                         if (Math.Abs(moved) < 20000 || found.Contains(id + " JOYAXIS:" + axis)) continue; // (the last pedal, let go)
                         var row = detecting;
+                        bool pedal = IsPedal(row.Action);
+                        // FIX-RT-178: a Logitech's pedals read the middle until one is touched, then all jump up to where they rest.
+                        if (pedal && moved > 0 && Math.Abs(start[axis]) <= CentredRest && PresentFor(device.Id) == 1) continue;
+                        int rest = axis < device.Rest.Length ? device.Rest[axis] : start[axis];
                         Assign(device, "JOYAXIS:" + axis);
+                        // The game reads a pedal that rests in the middle upwards, unless it is reversed.
+                        if (pedal && moved < 0 && Math.Abs(rest) <= CentredRest) row.Invert = true;
                         // Steering was turned right: if that lowered the axis, the game needs it reversed.
                         if (row.Action == "Steering" && moved < 0) row.Invert = true;
                         return true;
@@ -799,7 +811,9 @@ namespace RyGT
             if (settings.TryGetValue("ffbinvert", out text)) InvertForces = text == "1";
             if (settings.TryGetValue("ffbdamping", out text) && int.TryParse(text, out value)) Damping = Math.Max(0, Math.Min(100, value));
             if (settings.TryGetValue("ffbdetail", out text) && int.TryParse(text, out value)) Detail = Math.Max(0, Math.Min(200, value));
+            if (settings.TryGetValue("ffbvibration", out text) && int.TryParse(text, out value)) Vibration = Math.Max(0, Math.Min(400, value));
             if (settings.TryGetValue("ffbfeel", out text) && int.TryParse(text, out value)) Feel = Math.Max(0, Math.Min(100, value));
+            if (settings.TryGetValue("ffbmenuspring", out text)) MenuSpring = text == "1";
             if (settings.TryGetValue("ffbsmoothing", out text) && int.TryParse(text, out value)) Smoothing = Math.Max(0, Math.Min(100, value));
             if (settings.TryGetValue("padiswheel", out text)) PadIsWheel = text == "1";
             if (settings.TryGetValue("ffbrestart", out text)) RestartForce = text == "1";
@@ -1008,8 +1022,10 @@ namespace RyGT
                 { "FfbInvert", InvertForces ? "1" : "0" },
                 { "FfbDamping", Damping.ToString(CultureInfo.InvariantCulture) },
                 { "FfbDetail", Detail.ToString(CultureInfo.InvariantCulture) },
+                { "FfbVibration", Vibration.ToString(CultureInfo.InvariantCulture) },
                 { "FfbSmoothing", Smoothing.ToString(CultureInfo.InvariantCulture) },
                 { "FfbFeel", Feel.ToString(CultureInfo.InvariantCulture) },
+                { "FfbMenuSpring", MenuSpring ? "1" : "0" },
                 { "PadIsWheel", PadIsWheel ? "1" : "0" },
                 { "FfbRestart", RestartForce ? "1" : "0" },
                 { "PedalDeadzone", PedalDeadzone.ToString(CultureInfo.InvariantCulture) },

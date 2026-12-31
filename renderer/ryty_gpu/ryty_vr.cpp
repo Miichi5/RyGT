@@ -55,8 +55,10 @@
 #include "ryty_gpu/native/entry_hook.h"
 #include "ryty_gpu/native/card_trail.h"
 #include "ryty_gpu/ryty_vr_cards.h"
+#include "ryty_gpu/ryty_vr_color.h"
 #include "ryty_gpu/ryty_vr_even.h"
 #include "ryty_gpu/ryty_vr_fill.h"
+#include "ryty_gpu/ryty_vr_cockpit.h"
 #include "ryty_gpu/ryty_vr_focus.h"
 #include "ryty_gpu/ryty_vr_in_place.h"
 #include "ryty_gpu/ryty_vr_load.h"
@@ -1084,7 +1086,7 @@ bool CreateInstance() {
 #else
         constexpr bool ask_gaze = true;
 #endif
-        if (ask_gaze && Foveation() && has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
+        if (ask_gaze && has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
             extensions.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
             g_gaze_extension = true;
         }
@@ -1158,6 +1160,7 @@ struct Picture {
     s32 code_bit = -1; ///< DIAG-GT7-451: which programs it was drawn without
 #endif
     VkImageView smooth_to{};   ///< GFX-GT7-362: the picture as a storage image
+    Color::Words color{};      ///< FEAT-GT7-1283: its color correction, the same in both views; none where the wide view is only copied
     VkImage smooth_from{};     ///< the eyes' copy the smoothing reads
     VmaAllocation smooth_from_memory{};
     VkImageView smooth_from_view{};
@@ -1200,9 +1203,75 @@ float Jitter() {
     }();
     return amount;
 }
-/// The eyes' post pass (smoothing and/or sharpening) instead of the plain copy.
+/// FEAT-GT7-1283 (SHADGT_VR_COLOR=1): the color correction, asked for at the start: the eyes' post pass runs for it.
+bool ColorAsked() {
+    static const bool asked = [] {
+        const char* const env = std::getenv("SHADGT_VR_COLOR");
+        return env && env[0] == '1';
+    }();
+    return asked;
+}
+struct ColorNow {
+    std::mutex mutex;
+    bool on = true;
+    Color::Settings settings;
+
+    ColorNow() {
+        const auto read = [](const char* name, float& value) {
+            if (const char* const env = std::getenv(name); env && *env) value = std::strtof(env, nullptr);
+        };
+        read("SHADGT_VR_COLOR_BRIGHTNESS", settings.brightness);
+        read("SHADGT_VR_COLOR_CONTRAST", settings.contrast);
+        read("SHADGT_VR_COLOR_GAMMA", settings.gamma);
+        read("SHADGT_VR_COLOR_SATURATION", settings.saturation);
+        read("SHADGT_VR_COLOR_TEMPERATURE", settings.temperature);
+        read("SHADGT_VR_COLOR_TINT", settings.tint);
+        settings = Color::Within(settings);
+        Log("color correction: brightness %.0f %%, contrast %.0f %%, gamma %.2f, saturation %.0f %%, temperature %.0f, tint %.0f", settings.brightness,
+            settings.contrast, settings.gamma, settings.saturation, settings.temperature, settings.tint);
+        std::thread{[this] { Watch(); }}.detach();
+    }
+
+    /// The launcher's sliders while the game runs: it writes user/vr-color.txt with each change. What was written before this process
+    /// began is in its variables already; what came while it loaded counts.
+    void Watch() {
+        Common::SetCurrentThreadName("VrColor");
+        const std::filesystem::path path = HeadsetFile().parent_path() / "vr-color.txt";
+        const auto text = [&path] {
+            std::ifstream file{path, std::ios::binary};
+            return std::string{std::istreambuf_iterator<char>{file}, {}};
+        };
+        std::error_code none;
+        auto seen = std::filesystem::last_write_time(path, none);
+        FILETIME began{}, ended{}, kernel{}, user{};
+        GetProcessTimes(GetCurrentProcess(), &began, &ended, &kernel, &user);
+        // The file clock counts as Windows does: steps of 100 ns since 1601.
+        const std::filesystem::file_time_type start{std::filesystem::file_time_type::duration{s64(u64(began.dwHighDateTime) << 32 | began.dwLowDateTime)}};
+        if (none || seen > start) seen = std::filesystem::file_time_type::min();
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const auto written = std::filesystem::last_write_time(path, none);
+            if (none || written == seen) continue;
+            bool now_on = false;
+            Color::Settings now;
+            if (!Color::Parse(text(), now_on, now)) continue; // still being written: read again
+            seen = written;
+            std::scoped_lock lock{mutex};
+            on = now_on;
+            settings = now;
+        }
+    }
+};
+/// For a picture's last pass; `swapped`: its red and blue have changed places.
+Color::Words ColorWords(bool swapped) {
+    if (!ColorAsked()) return {};
+    static ColorNow& now = *new ColorNow; // its thread outlives everything
+    std::scoped_lock lock{now.mutex};
+    return Color::Pack(now.on, now.settings, swapped);
+}
+/// The eyes' post pass (smoothing, sharpening and/or color correction) instead of the plain copy.
 bool PostPass() {
-    return SmoothEdges() || Sharpen() > 0.0f;
+    return SmoothEdges() || Sharpen() > 0.0f || ColorAsked();
 }
 /// GFX-GT7-708 (SHADGT_VR_SHARPEN_REACH, 1): how far the sharpening looks in the sharp view, in its pixels; no further
 /// than a pixel of the headset (its density).
@@ -1228,12 +1297,13 @@ struct PostConstants {
     float reach;
     float dither;
     u32 frame;
+    Color::Words color;
 };
-PostConstants Post(float dense = 1.0f) {
+PostConstants Post(const Color::Words& color, float dense = 1.0f) {
     static u32 frame = 0; // the recorder's thread only
     // Dev words, with the pass on: "sharp0" none, "sharp3" 0.3, "sharp6" 0.6, "sharp10" full.
     const float amount = Dev("sharp0") ? 0.0f : Dev("sharp3") ? 0.3f : Dev("sharp6") ? 0.6f : Dev("sharp10") ? 1.0f : Sharpen();
-    return {amount, SmoothEdges() ? 1u : 0u, std::min(SharpenReach(), std::max(dense, 1.0f)), Dither() ? 1.0f / 255.0f : 0.0f, ++frame};
+    return {amount, SmoothEdges() ? 1u : 0u, std::min(SharpenReach(), std::max(dense, 1.0f)), Dither() ? 1.0f / 255.0f : 0.0f, ++frame, color};
 }
 
 struct Retired {
@@ -1981,6 +2051,19 @@ private:
                 line += ' ' + std::to_string(each[i]);
             }
             Log("pictures in each second:%s", line.c_str());
+#ifdef RYGT_VR_DEV
+            if (Cockpit::g_steer) {
+                Log("FEAT-GT7-1290: hidden so far: driver %llu, steering wheel %llu times", Cockpit::g_drivers_hidden.load(), Cockpit::g_wheels_hidden.load());
+                Log("FEAT-GT7-1290: calls so far: race cars %llu, race drivers %llu, drivers to draw %llu, interiors posed %llu", Cockpit::g_race_cars.load(),
+                    Cockpit::g_race_drivers.load(), Cockpit::g_draws.load(), Cockpit::g_poses.load());
+                if (static bool told = false; !told && Cockpit::g_joint_seen.load(std::memory_order_acquire)) {
+                    told = true;
+                    std::string joint;
+                    for (const float f : Cockpit::g_joint) joint += fmt::format(" {:.4g}", f);
+                    Log("FEAT-GT7-1290: the wheel's joint:%s", joint.c_str());
+                }
+            }
+#endif
             if (shader_line.find('/') != std::string::npos) {
                 Log("shaders in each second, compiled/from the store/draws left out:%s", shader_line.c_str());
             }
@@ -3183,7 +3266,9 @@ private:
 
     struct PanelPush {
         float turned[2][4], at[2][4], tangents[2][4], panel[4];
+        Color::Words color;
     };
+    static_assert(sizeof(PanelPush) == 128); // what every card takes
 
     void DispatchPanel(const Drawn& into, const Views& views, const FocusShown& part, bool fade) {
         PanelPush push{};
@@ -3207,6 +3292,7 @@ private:
         push.panel[1] = kPanelHalf * float(panel.picture.height) / float(panel.picture.width);
         push.panel[2] = kPanelAway;
         push.panel[3] = fade ? 1.0f : 0.0f;
+        push.color = ColorWords(panel.picture.swapped);
         Barrier(commands, into.picture.image, 0, 1, 2, vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral);
         const vk::DescriptorImageInfo from{
             .sampler = panel_sampler, .imageView = panel.view, .imageLayout = vk::ImageLayout::eGeneral};
@@ -5246,7 +5332,7 @@ void SmoothedCopy(vk::CommandBuffer commands, Picture& picture, vk::Image eyes, 
          {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &to}}};
     commands.bindPipeline(vk::PipelineBindPoint::eCompute, g_smooth_pipeline);
     commands.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, g_smooth_layout, 0, writes);
-    const PostConstants post = Post();
+    const PostConstants post = Post(picture.color);
     commands.pushConstants(g_smooth_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(post), &post);
     commands.dispatch((width + 7) / 8, (height + 7) / 8, 2);
 }
@@ -5268,6 +5354,7 @@ void KeepForFill(vk::CommandBuffer commands, Picture& picture, const Picture* be
     }
     const FocusShown& shown = picture.shown;
     in.near_goes = FillNear();
+    in.color = picture.color;
     if (!FillJitterOut()) {
         for (Fill::Inputs::View& view : in.views) view.jitter = {};
     } else if (static bool told = false; !told && in.views[0].jitter != std::array<float, 2>{}) {
@@ -5407,14 +5494,16 @@ void CopySharpView(vk::CommandBuffer commands, Picture& picture, vk::Image wide)
          {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &to}}};
     commands.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
     commands.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, writes);
-    const PostConstants post = Post(shown.dense);
+    const PostConstants post = Post(picture.color, shown.dense);
     commands.pushConstants(layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(post), &post);
     commands.dispatch((shown.side + 7) / 8, (shown.side + 7) / 8, 2);
     picture.shown = shown;
 }
 
 bool WantsFoveation() {
-    return g_device_ok && Foveation();
+    // FIX-GT7-1284: only where a pass will bring rates. By default none does (GFX-GT7-747), but every pipeline still said that one may
+    // come, and on a Radeon RX 7900 XTX the race stayed black in the headset with that.
+    return g_device_ok && Foveation() && (LargestRate() >= 2 || !SoftPrograms().empty());
 }
 
 bool SoftProgram(u32 hash) {
@@ -8507,11 +8596,74 @@ void HookCarPanels(Native::NearCode& code, u8* exe_base) {
     Log("the display's panels: steady %s, log %s", HudSteady::g_on ? "on" : "off", log && HudSteady::g_update ? "on" : "off");
 }
 
+/// FEAT-GT7-1290: the number of the player's car in the race, as the game's own function 0x1d4cbf0 finds it (ryty_sophy.cpp asks that one):
+/// the first car whose bit is set. -1 without a race or a player. The objects can go at any moment, so they are read as another program would.
+s32 PlayerNumber() {
+    static const u64 game = u64(GetModuleHandleW(nullptr)) + Native::kEbootToExe;
+    const auto read = [](u64 at, auto& value) {
+        SIZE_T got = 0;
+        return at >= 0x10000 && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), &value, sizeof(value), &got) && got == sizeof(value);
+    };
+    const auto next = [&](u64& at, u64 offset) { return read(at + offset, at); };
+    u64 race = game + 0x6810688, players = 0;
+    if (!next(race, 0) || !next(race, 0) || !next(race, 0x2560)) return -1;
+    u64 grid = race;
+    s32 cars = 0;
+    if (!next(grid, 0x30) || !read(grid + 0xd0, cars)) return -1;
+    if (!next(race, 0x540) || !next(race, 0x310) || !read(race + 0xc8, players) || !players) return -1;
+    const s32 first = std::countr_zero(players);
+    return first < cars ? first : -1;
+}
+
+/// FEAT-GT7-1290, ryty_vr_cockpit.h: the player's driver and steering wheel are left out, with a headset and without one.
+void HideCockpitParts(Native::NearCode& code, u8* exe_base) {
+    Cockpit::g_hide_driver = Cockpit::On("SHADGT_GT7_HIDE_DRIVER");
+    Cockpit::g_hide_wheel = Cockpit::On("SHADGT_GT7_HIDE_WHEEL");
+    if (!Cockpit::g_hide_driver && !Cockpit::g_hide_wheel) return;
+    if (!Is173()) { // addresses and offsets are 1.73's
+        Log("FEAT-GT7-1290: the driver and the steering wheel can only be hidden in GT7 1.73");
+        return;
+    }
+    // push rbp; mov rbp, rsp; push r15; push r14; push r13; push r12; push rbx: all begin so
+    static constexpr std::array<u8, 13> entry{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53};
+#ifdef RYGT_VR_DEV
+    Cockpit::g_shown = [] { return Dev("cockpitshown"); };
+#endif
+    const auto hook = [&](u64 at, void* to, const char* name) { return Native::HookEntry(code, exe_base, at, entry, to, name); };
+    Cockpit::g_player_number = &PlayerNumber;
+    // The innermost first: a hook that runs needs what it calls.
+    Cockpit::g_pose = reinterpret_cast<Cockpit::Pose>(hook(0x2273cd0, reinterpret_cast<void*>(&Cockpit::PoseHook), "GT7 interior's pose"));
+    if (Cockpit::g_pose) {
+        Cockpit::g_steer = reinterpret_cast<Cockpit::Steer>(hook(0x1f8b060, reinterpret_cast<void*>(&Cockpit::SteerHook), "GT7 interior's steering"));
+    }
+    if (Cockpit::g_steer && Cockpit::g_hide_driver) {
+        Cockpit::g_driver = reinterpret_cast<Cockpit::Driver>(hook(0x2199050, reinterpret_cast<void*>(&Cockpit::DriverHook), "GT7 driver's drawing"));
+    }
+    if (Cockpit::g_pose) { // a race's own way
+        Cockpit::g_race_car = reinterpret_cast<Cockpit::RaceCar>(hook(0x2179710, reinterpret_cast<void*>(&Cockpit::RaceCarHook), "GT7 race car's update"));
+    }
+    if (Cockpit::g_race_car && Cockpit::g_hide_driver) {
+        Cockpit::g_draw = reinterpret_cast<Cockpit::Draw>(hook(0x217e490, reinterpret_cast<void*>(&Cockpit::DrawHook), "GT7 driver among the things to draw"));
+    }
+    if (Cockpit::g_draw) {
+        Cockpit::g_race_driver = reinterpret_cast<Cockpit::RaceDriver>(hook(0x217e1e0, reinterpret_cast<void*>(&Cockpit::RaceDriverHook), "GT7 race driver's drawing"));
+    }
+    Log("FEAT-GT7-1290: in a race: driver %s, steering wheel %s", Cockpit::g_race_driver ? "hidden" : "shown",
+        Cockpit::g_race_car && Cockpit::g_hide_wheel ? "hidden" : "shown");
+    Log("FEAT-GT7-1290: driver %s, steering wheel %s", Cockpit::g_driver ? "hidden" : "shown",
+        Cockpit::g_steer && Cockpit::g_hide_wheel ? "hidden" : "shown");
+}
+
 void InstallGamePatches(u8* exe_base) {
-    if (!Requested() || !Common::IsGt7()) {
+    if (!Common::IsGt7()) {
         return;
     }
     u8* const game = exe_base + Native::kEbootToExe;
+    if (!Requested()) { // on a monitor: only what does not need a headset
+        static Native::NearCode flat{exe_base};
+        if (Places::Detect(game) != Places::Update::None) HideCockpitParts(flat, exe_base);
+        return;
+    }
     if (Places::Detect(game) == Places::Update::None) {
         Log("neither GT7 1.71 nor 1.73: VR is off");
         return;
@@ -8597,6 +8749,7 @@ void InstallGamePatches(u8* exe_base) {
         FarTrees(game);
     SkipPasses(code, exe_base, game);
     LeanShadowsAndProbes(code, exe_base, game);
+    HideCockpitParts(code, exe_base);
     LeanEffects(code, exe_base, game);
     CompleteFramesLate(code, exe_base, game);
 #ifdef RYGT_VR_DEV
@@ -9084,7 +9237,9 @@ void RecordFrame(NativeRenderer& native, Scheduler& scheduler, vk::Image display
                                .srcOffsets = drawn,
                                .dstSubresource = Layers(layers),
                                .dstOffsets = corners};
+    picture->color = {};
     if (layers == 2 && SmoothingReady(*picture, width, height)) {
+        picture->color = ColorWords(picture->swapped);
         commands.Invoke([picture, source, width, height](vk::CommandBuffer list) {
             SmoothedCopy(list, *picture, source, width, height);
         });

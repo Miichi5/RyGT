@@ -41,6 +41,7 @@
 #include "ryty_gpu/ryty_camera.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_camera_input.h"
+#include "ryty_gpu/ryty_wheel_overlay.h"
 #endif
 #include "video_core/renderdoc.h"
 #include "video_core/capture_hotkeys.h" // FEAT-SGT-002
@@ -409,6 +410,11 @@ void WindowSDL::WaitEvent() {
     case SDL_EVENT_TOGGLE_FRIENDS:
         ImGui::Friends::Toggle();
         break;
+#ifdef RYTY_GPU
+    case SDL_EVENT_TOGGLE_WHEEL_OVERLAY:
+        Ryty::ToggleWheelOverlay();
+        break;
+#endif
     case SDL_EVENT_RELOAD_INPUTS:
         Input::ParseInputConfig(std::string(Common::ElfInfo::Instance().GameSerial()));
         break;

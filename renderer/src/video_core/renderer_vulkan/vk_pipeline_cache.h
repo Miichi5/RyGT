@@ -187,7 +187,7 @@ public:
 
 private:
     static bool Spinning() {
-        static constinit Common::ReadOnce<bool> on_once;
+        READ_ONCE(bool, on_once);
         const bool on = on_once([] {
             const char* env = std::getenv("SHADGT_LOOKUP_SPIN");
             return !(env && env[0] == '0');

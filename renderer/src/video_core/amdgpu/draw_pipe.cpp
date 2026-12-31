@@ -33,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_command_stream.h"
 #include "video_core/buffer_cache/direct_memory.h"
 #include "video_core/amdgpu/draw_pipe.h"
+#include "video_core/amdgpu/job_log.h"
 #include "ryty_gpu/ryty_vr_stats.h"
 #include "ryty_gpu/ryty_vr_times.h"
 #include "ryty_gpu/ryty_vr_ab.h"
@@ -253,6 +254,7 @@ void DrawPipe::Push(Work&& work, JobKind kind, Prepare&& prepare, Work&& order) 
     std::unique_lock lk{mutex};
     exclusive = false;
     ++pushed;
+    JOB_LOG(Pushed(0, pushed)); // DIAG-SGT-522
     pushed_jobs.store(pushed, std::memory_order_release);
     ++stats.pushed;
 #ifdef RYGT_VR_DEV
@@ -525,11 +527,11 @@ void DrawPipe::Drain() {
 #endif
     const u64 target = pushed;
     const u64 fast_target = fast_pushed;
-    const u64 wait_from = __rdtsc();
+    const u64 wait_from = Common::WaitClock();
     done_cv.wait(lk, [this, target, fast_target] {
         return finished >= target && fast_finished >= fast_target && !recorder_callback_running;
     });
-    Common::thread_waits.decoder_drain.fetch_add(__rdtsc() - wait_from, std::memory_order_relaxed);
+    Common::AddWait(Common::thread_waits.decoder_drain, Common::WaitClock() - wait_from);
     exclusive = true;
 #ifndef NDEBUG
     stats.drain_wait_us += MicrosecondsSince(start);
@@ -547,6 +549,7 @@ void DrawPipe::PushFast(Work&& work, u64 after) {
     std::scoped_lock lk{mutex};
     exclusive = false;
     ++fast_pushed;
+    JOB_LOG(Pushed(1, fast_pushed)); // DIAG-SGT-522
     if (fast.empty()) {
         fast_after.store(after, std::memory_order_release);
     }
@@ -570,7 +573,9 @@ void DrawPipe::RunFast() {
             fast_after.store(fast.empty() ? ~u64{0} : fast.front().after, std::memory_order_release);
         }
         ++t_recorder_jobs; // FEAT-SGT-094: no two draws stand side by side with this one between them
+        [[maybe_unused]] const u64 log_from = JOB_LOG_NOW();
         work();
+        JOB_LOG(Ran(1, fast_ran + 1, log_from)); // DIAG-SGT-522
 #ifdef RYTY_GPU
         Vulkan::CommandRing::PublishThread(); // as for a batch (FIX-GT7-748): a job may leave its commands held since PERF-GT7-834
 #endif
@@ -865,7 +870,7 @@ void DrawPipe::Run(std::stop_token stop) {
                 return env && *env ? std::strtoull(env, nullptr, 10) : u64{100};
             }();
             [[maybe_unused]] const bool ran_dry = queue.empty();
-            const u64 dry_from = __rdtsc();
+            const u64 dry_from = Common::WaitClock();
             if (ran_dry) RYVR_TIME('q', finished_jobs.load(std::memory_order_relaxed));
             if (queue.empty() && spin_us != 0 && !stop.stop_requested()) {
                 lk.unlock();
@@ -899,7 +904,7 @@ void DrawPipe::Run(std::stop_token stop) {
                 }
 #endif
             }
-            Common::thread_waits.recorder_dry.fetch_add(__rdtsc() - dry_from, std::memory_order_relaxed);
+            Common::AddWait(Common::thread_waits.recorder_dry, Common::WaitClock() - dry_from);
             if (queue.empty()) {
                 if ((!urgent.empty() || !fast.empty()) && !stop.stop_requested()) {
                     continue; // urgent or fast work only
@@ -952,7 +957,7 @@ void DrawPipe::Run(std::stop_token stop) {
             // pipeline with each stage's user data, about 1 KB. Asked for now, they arrive
             // while this job is recorded; their first reads were ~8% of the recorder's busy
             // time in a 20-car race (the job itself, InstallDrawStages and the selection's move).
-            static constinit Common::ReadOnce<bool> prefetch_next_once;
+            READ_ONCE(bool, prefetch_next_once);
             const bool prefetch_next = prefetch_next_once([] {
                 const char* env = std::getenv("SHADGT_JOB_PREFETCH");
                 return !(env && env[0] == '0');
@@ -978,7 +983,9 @@ void DrawPipe::Run(std::stop_token stop) {
             g_anew.what = 0;
             const u64 tsc = __rdtsc();
 #endif
+            [[maybe_unused]] const u64 log_from = JOB_LOG_NOW();
             work();
+            JOB_LOG(Ran(0, finished_jobs.load(std::memory_order_relaxed) + 1, log_from)); // DIAG-SGT-522
 #ifdef RYGT_VR_DEV
             const u64 ticks = __rdtsc() - tsc;
             job_kinds[g_job_kind == 0 ? 0 : u64{g_job_kind} << 32 | g_job_width << 16 | g_job_height].Add(ticks);

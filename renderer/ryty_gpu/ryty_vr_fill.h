@@ -37,6 +37,7 @@ struct Inputs {
     bool near_goes = false; ///< PERF-GT7-952: what moves inside the own car goes on too (the made-up picture has to follow the head)
     bool drops = false; ///< the stencil's bit 2 is set where drops lie on the own car's glass
     float nearest = 0.004f, farthest = 75000.0f; ///< the two planes of the depth
+    std::array<u32, 4> color{}; ///< FEAT-GT7-1283: the picture's color correction
 };
 /// Where an eye was and what it saw.
 struct Eye {

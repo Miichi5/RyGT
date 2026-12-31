@@ -1497,7 +1497,15 @@ void LaneList(u64 value, u32 stage, bool waits) noexcept {
     ++sum[0];
     for (u32 i = 0; i < 3; ++i) sum[i + 1] += double(at[i + 1] - at[i]) / 1e6;
 }
+std::array<u64, Native::MemoCounters> g_memo_from{}; ///< SHADGT_MEMO_COUNTS=1: what was counted before the flight
 void TellWent(double pictures) noexcept {
+    if (Native::MemoCountsOn()) {
+        std::printf("memo counts a picture, by number:");
+        for (size_t i = 0; i < Native::MemoCounters; ++i) {
+            if (const u64 count = Native::g_memo_counts[i].load() - g_memo_from[i]; count != 0) std::printf(" %zu=%.1f", i, count / pictures);
+        }
+        std::printf("\n");
+    }
     if (g_tell_pixels) g_tell_pixels();
     std::scoped_lock lock{g_answers_mutex};
     std::map<std::pair<u32, std::string>, std::pair<u32, std::string>> sums;
@@ -1553,6 +1561,7 @@ void Handed(u32 queue) noexcept {
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
+    if (anew && Native::MemoCountsOn()) for (size_t i = 0; i < Native::MemoCounters; ++i) g_memo_from[i] = Native::g_memo_counts[i].load();
     if (anew) g_passes_begun.clear(), g_left_out = g_looked_at = 0, g_draw_times.clear(), g_went.clear(), g_lane_ms = {}, g_job_times.clear();
     for (auto& its : g_answers) {
         if (anew) {

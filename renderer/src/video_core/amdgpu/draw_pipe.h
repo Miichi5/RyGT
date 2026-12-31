@@ -240,10 +240,6 @@ public:
         RunUrgent();
         RunFast();
     }
-    /// Recorder thread: whether work in the fast lane could run now.
-    bool FastIsDue() const noexcept {
-        return finished_jobs.load(std::memory_order_relaxed) >= fast_after.load(std::memory_order_acquire);
-    }
     bool HasUrgent() const noexcept {
         return has_urgent.load(std::memory_order_acquire);
     }

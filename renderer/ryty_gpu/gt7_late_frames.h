@@ -136,11 +136,6 @@ void Install(u8* exe_base);
 #ifdef RYGT_REPLAY
 void ReplayNext(bool ahead); ///< DIAG-SGT-522, ryty_replay.cpp
 #endif
-} // namespace Vulkan::Gt7LateFrames
-namespace Vulkan::Gt7ExposureLog {
-void Install(u8* exe_base); ///< DIAG-SGT-521, gt7_exposure_log.cpp
-} // namespace Vulkan::Gt7ExposureLog
-namespace Vulkan::Gt7LateFrames {
 
 // The command processor's questions at a frame's end, for the headset (ryty_vr.h) and the monitor alike.
 

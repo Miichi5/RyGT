@@ -1998,7 +1998,7 @@ bool ImageRegistry::MemoryUnchanged(const ImageEntry& entry) {
 }
 
 static bool LayerSamplesEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_LAYER_SAMPLES");
         return !(env && env[0] == '0');
@@ -2007,7 +2007,7 @@ static bool LayerSamplesEnabled() {
 }
 
 static bool LayerWholeHashEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_LAYER_HASH");
         return !(env && env[0] == '0');
@@ -2055,7 +2055,7 @@ private:
 };
 
 bool LayerHashAsyncEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_LAYER_HASH_ASYNC");
         return !(env && env[0] == '0');
@@ -2075,10 +2075,11 @@ bool ImageRegistry::LayersRewritten(ImageEntry& entry, u64 frame) {
         !memory_clamp) return false;
     // PERF-GTS-452: a change the background check found since the last look.
     // PERF-GT7-722 (SHADGT_LAYER_LOOK=0: off): it is almost never set, and this runs for every such texture bound.
-    static const bool look_first = [] {
+    READ_ONCE(bool, look_first_once);
+    const bool look_first = look_first_once([] {
         const char* const env = std::getenv("SHADGT_LAYER_LOOK");
         return !(env && env[0] == '0');
-    }();
+    });
     if ((!look_first || shared.changed.load(std::memory_order_acquire)) &&
         shared.changed.exchange(false, std::memory_order_acq_rel)) {
         MarkStale(entry, Stale::CpuWrite);
@@ -2515,7 +2516,7 @@ Rhi::Buffer* ImageRegistry::AcquireUploadGatherScratch(Rhi::CommandList& list, u
 // textures upload as zeros. SHADGT_NATIVE_SANITIZE_TINY=0: as memory holds them.
 // FIX-GT7-338: nor does light have negative values. Leftovers with none from 2048 up lit the driver yellow, with blue below 0.
 static bool ImplausibleTinyFloatTexture(const ImageEntry& entry) {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_SANITIZE_TINY");
         return !(env && env[0] == '0');
@@ -2636,55 +2637,6 @@ void ImageRegistry::UploadBehindAgain() {
     pending_uploads.insert(pending_uploads.end(), uploaded_behind.begin(), uploaded_behind.end());
     uploaded_behind.clear();
     upload_work.Publish(true);
-}
-
-[[gnu::noinline]] void ImageRegistry::LogTinyLight(Rhi::CommandList& list, const ImageEntry& entry, const Rhi::Buffer* bytes,
-                                                   u64 offset, u8 kind, bool zero) {
-    static const bool on = [] {
-        const char* env = std::getenv("SHADGT_TINY_LIGHTS_LOG");
-        return env && env[0] == '1';
-    }();
-    if (!on) return;
-    const u64 frame = upload_frame_now.load(std::memory_order_relaxed);
-    const auto half = [](u16 h) {
-        const u32 exponent = (h >> 10) & 0x1f, fraction = h & 0x3ff;
-        const float value = exponent == 0    ? std::ldexp(float(fraction), -24)
-                            : exponent == 31 ? (fraction ? NAN : INFINITY)
-                                             : std::ldexp(float(fraction | 0x400), int(exponent) - 25);
-        return h & 0x8000 ? -value : value;
-    };
-    const auto text = [&](const void* at, size_t size) {
-        std::array<u16, 64> memory{};
-        std::memcpy(memory.data(), at, std::min(size, sizeof(memory)));
-        std::string out;
-        for (size_t i = 0; i < memory.size() && i * 2 < size; ++i) {
-            out += fmt::format("{}{:.4g}", i == 0 ? "" : i % 4 == 0 ? " | " : " ", half(memory[i]));
-        }
-        return out;
-    };
-    std::erase_if(tiny_lights, [&](const TinyLight& light) { // the card is long done with it
-        if (light.frame + 8 > frame) return false;
-        LOG_WARNING(Render_Vulkan, "DIAG-SGT-518: #{} {:#x} as the card copied it: {}", light.number, light.address,
-                    text(light.copy->Mapped(), std::min<u64>(light.copy->Size(), 128)));
-        return true;
-    });
-    const auto& info = entry.info;
-    if (info.pixel_format != vk::Format::eR16G16B16A16Sfloat || info.size.width > 4 || info.size.height > 4 || !entry.from_cpu) return;
-    static u32 number = 0;
-    if (++number > 400) return;
-    std::array<u8, 128> memory{};
-    const u64 size = std::min<u64>(info.guest_size, memory.size());
-    const bool read = Core::RytyMemory::GuardedCopy(memory.data(), reinterpret_cast<const void*>(info.guest_address), size);
-    LOG_WARNING(Render_Vulkan,
-                "DIAG-SGT-518: #{} frame {} light texture {:#x} {}x{} tile {} made in frame {}, {} uploads before, source {} "
-                "(1 region, 2 view, 3 gathered, 4 copy, 5 small copy){}, written by the card {} {} seen {}; memory: {}",
-                number, frame, info.guest_address, info.size.width, info.size.height, u32(info.tile_mode), entry.made_frame,
-                u32(entry.total_uploads.load()), kind, zero ? ", ZEROS instead" : "", entry.gpu_backing_written.load(),
-                entry.gpu_rewritten.load(), entry.rewrite_seen, read ? text(memory.data(), size) : "unreadable");
-    auto copy = device.CreateBuffer({.size = size, .usage = Rhi::BufferUsageTransferDst, .memory = Rhi::MemoryKind::Readback});
-    if (!copy || !copy->Mapped() || !bytes) return;
-    list.CopyBuffer(bytes, offset, copy.get(), 0, size);
-    tiny_lights.push_back({std::move(copy), info.guest_address, frame, number});
 }
 
 // PERF-SGT-516 (upload_mutex held). A picture queues its first layout before its upload.
@@ -2970,7 +2922,6 @@ u32 ImageRegistry::RecordUploads(Rhi::CommandList& list, std::span<ImageEntry* c
             bytes_offset = 0;
         }
         NoteBehind(*entry, gpu_source.behind);
-        LogTinyLight(list, *entry, bytes, bytes_offset, source ? u8{4} : gpu_source.kind, zero_texture);
         const Rhi::Buffer* linear = bytes;
         u64 linear_offset = bytes_offset;
         if (info.props.is_tiled || info.props.is_bgr_packed_float) {

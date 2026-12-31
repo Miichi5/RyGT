@@ -1,7 +1,7 @@
 # GT7 with a sim rig (game updates 1.71 and 1.73)
 
 GT7 in RyGT gives its data to the programs that run belt tensioners, motion, haptic seats, fans, shakers and
-force feedback pedals. The switches are on the launcher's **Rig** page (choose GT7 first); all are off at first and
+force feedback pedals. The switches are on the launcher's **Wheel & Pedals** page (choose GT7 first); all are off at first and
 apply at the next game start.
 
 **The first time:** turn the effects down in each program, sit in the seat (or stand clear of it) and keep the
@@ -35,6 +35,12 @@ SimHub's list of games.
 SimHub's own *Gran Turismo 7* is for a console on the network and is not needed.
 
 SimHub then drives everything that is set up and switched on in it, not only the fans.
+
+Dashboards also get what you set in the car: the TC and ABS levels, the fuel map (as the engine map) and the brake
+balance. SimHub shows the brake balance as the front's part of the braking: 75 % for GT7's -5, 62.5 % for 0, 50 % for 5.
+They also get the lights, high beam, low beam and wipers, and the track's time of day. SimHub knows only your own car,
+so your position and the number of cars are at `DataCorePlugin.GameRawData.RacePosition` and
+`DataCorePlugin.GameRawData.Custom_CarsInRace`. GT7 gives no tyre pressures.
 
 ## Simucube ActivePedal: Simucube Tuner
 

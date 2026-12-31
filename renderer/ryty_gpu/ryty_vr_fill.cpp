@@ -141,7 +141,9 @@ struct KeepPush {
     u32 drops, is_wide, near_goes, none;
     Vec4 hidden;
     float jitter[2];
+    std::array<u32, 4> color; // four single ones in the shader
 };
+static_assert(offsetof(KeepPush, color) == 216);
 struct MovePush {
     Vec4 eyes[2], shift[2]; // the shader aligns them: `steps` comes last
     float steps;
@@ -333,6 +335,7 @@ void Keep(VmaAllocator allocator, VkDevice device_, VkCommandBuffer list, const 
         push.hidden = {side * (sharp.x - half_x), side * (sharp.y - half_y), side * (sharp.x + half_x), side * (sharp.y + half_y)};
         const Inputs::View& from = in.views[v];
         push.jitter[0] = from.jitter[0], push.jitter[1] = from.jitter[1];
+        push.color = in.color;
         // (Without one before, any image in its place: 1 / steps is 0, so nothing goes anywhere.)
         const std::array<VkImageView, 9> views{from.depth, from.motion, from.whole, from.scene, then.views[v].way.view, to.way.view, to.under.view, from.stencil, then.views[0].way.view};
         Bind(commands, programs.keep, kKeepTypes, views, &push, sizeof(push));

@@ -13,6 +13,25 @@ namespace RyGT
 {
     static class VrDetail
     {
+        /// FEAT-GT7-1282: 1 plays in the headset, anything else on the monitor (Common::VrAsked).
+        public const string Headset = "SHADGT_VR";
+        public static bool ReadVr(IEnumerable<EnvVar> env)
+        {
+            bool vr = false;
+            foreach (EnvVar entry in env)
+                if (entry.Enabled && entry.Name == Headset) vr = (entry.Value ?? "").StartsWith("1", StringComparison.Ordinal);
+            return vr;
+        }
+        /// Whether the renderer has the OpenXR loader in it (RYGT_OPENXR_SDK); null: it can't be read. Without the loader
+        /// SHADGT_VR=1 shows nothing in the headset, and the paths that ask Common::VrAsked still leave the monitor's.
+        public static bool? RendererHasVr(string root)
+        {
+            string file = Path.Combine(root, SwitchWalker.RendererFile);
+            try { using (File.OpenRead(file)) { } }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            return App0Layout.FileContains(file, "XR_RUNTIME_JSON\0");
+        }
         public const string Cars = "SHADGT_VR_CAR_LOD", Scenery = "SHADGT_VR_EVEN_DETAIL";
         /// FEAT-GT7-938: made-up pictures where the game's own come too late (PERF-GT7-930).
         public const string Fill = "SHADGT_VR_FILL";
@@ -118,7 +137,7 @@ namespace RyGT
         {
             double percent = VrDetail.Read(env, Outer, 0), pixels = VrDetail.Read(env, OuterPixels, 0);
             if (percent > 0) return percent;
-            return headset == null ? 0 : (pixels > 0 ? pixels : UnsetPixels(headset)) * 100 / headset.Height;
+            return headset == null ? 0 : (pixels > 0 ? pixels : RigPrograms.On(env, On) ? UnsetPixels(headset) : GamesHeight) * 100 / headset.Height;
         }
         public static double WidthOf(List<EnvVar> env, Headset headset, double density)
         {
@@ -127,6 +146,20 @@ namespace RyGT
             if (headset == null) return 0;
             // Without a size of its own the focus has as many pixels as the outer view.
             return WidthOf(headset, pixels > 0 ? Math.Min(pixels, headset.Height) : OuterSide(headset, OuterOf(env, headset)), density);
+        }
+
+        /// What the game draws for an eye when neither the focus nor a size is set.
+        const int GamesWidth = 1344, GamesHeight = 1512;
+        /// The same without the focus: one picture for each eye.
+        public static string SaysOff(List<EnvVar> env, Headset headset)
+        {
+            if (headset == null) return "Start the game once with your headset connected: then its resolution is known.";
+            double percent = VrDetail.Read(env, Outer, 0), pixels = VrDetail.Read(env, OuterPixels, 0);
+            if (percent <= 0 && pixels <= 0)
+                return string.Format(CultureInfo.InvariantCulture, "Drawn for each eye: {0} x {1}, the game's own size. Move the outer resolution for another.", GamesWidth, GamesHeight);
+            int side = percent > 0 ? OuterSide(headset, percent) : (int)Math.Max(960, Math.Min(4096, pixels)) / 16 * 16; // as EyePixels in ryty_vr.cpp
+            return string.Format(CultureInfo.InvariantCulture, "Drawn for each eye: {0} x {0}, everything alike.", side) +
+                   (side < headset.Height / 2 ? " That is coarse without foveated rendering: raise the outer resolution." : "");
         }
 
         /// What the settings come to; names no headset and none of its own numbers.
@@ -145,8 +178,94 @@ namespace RyGT
         }
     }
 
+    /// FEAT-GT7-1283: the headset's color correction. GT7's variables for the start of the game, and user\vr-color.txt, which the
+    /// running game reads (ryty_gpu/ryty_vr_color.h).
+    static class VrColor
+    {
+        public const string On = "SHADGT_VR_COLOR";
+
+        public class Setting
+        {
+            public string Name, Label;
+            public int Least, Most, Standard, Step; // in the slider's steps; Scale of them are 1 in the variable
+            public double Scale = 1;
+            public Func<int, string> Format;
+            public string Text(int value) { return (value / Scale).ToString(Scale == 1 ? "0" : "0.00", CultureInfo.InvariantCulture); }
+            public int Read(IEnumerable<EnvVar> env)
+            {
+                double value = VrDetail.Read(env, Name, Standard / Scale) * Scale;
+                return double.IsNaN(value) ? Standard : (int)Math.Round(Math.Max(Least, Math.Min(Most, value)));
+            }
+        }
+
+        static string Signed(int value) { return value > 0 ? "+" + value : value.ToString(CultureInfo.InvariantCulture); }
+
+        /// In the file's order.
+        public static readonly Setting[] Settings =
+        {
+            new Setting { Name = "SHADGT_VR_COLOR_BRIGHTNESS", Label = "Brightness", Least = 50, Most = 150, Standard = 100, Step = 5, Format = v => v + "%" },
+            new Setting { Name = "SHADGT_VR_COLOR_CONTRAST", Label = "Contrast", Least = 50, Most = 150, Standard = 100, Step = 5, Format = v => v + "%" },
+            new Setting { Name = "SHADGT_VR_COLOR_GAMMA", Label = "Gamma", Least = 50, Most = 200, Standard = 100, Step = 5, Scale = 100, Format = v => (v / 100.0).ToString("0.00", CultureInfo.InvariantCulture) },
+            new Setting { Name = "SHADGT_VR_COLOR_SATURATION", Label = "Saturation", Least = 0, Most = 200, Standard = 100, Step = 10, Format = v => v + "%" },
+            new Setting { Name = "SHADGT_VR_COLOR_TEMPERATURE", Label = "Temperature", Least = -100, Most = 100, Standard = 0, Step = 10, Format = Signed },
+            new Setting { Name = "SHADGT_VR_COLOR_TINT", Label = "Tint", Least = -100, Most = 100, Standard = 0, Step = 10, Format = Signed },
+        };
+
+        public static bool IsOn(IEnumerable<EnvVar> env) { return VrDetail.Read(env, On, 0) == 1; }
+
+        /// The line the running game reads.
+        public static string Line(IEnumerable<EnvVar> env)
+        {
+            string line = IsOn(env) ? "1" : "0";
+            foreach (Setting one in Settings) line += " " + one.Text(one.Read(env));
+            return line + " end";
+        }
+
+        /// Tells a running game. Without one it does no harm: a game that starts takes the variables.
+        public static void Tell(string root, IEnumerable<EnvVar> env)
+        {
+            try
+            {
+                string folder = Path.Combine(root, "user");
+                if (Directory.Exists(folder)) File.WriteAllText(Path.Combine(folder, "vr-color.txt"), Line(env));
+            }
+            catch (IOException) { } // the settings are saved all the same
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     partial class LoaderForm
     {
+        /// FEAT-GT7-1282: VR or the monitor, on GT7's Display page.
+        void AddVrSwitch(TableLayoutPanel page, TableLayoutPanel panel)
+        {
+            var where = new Segmented("MONITOR", "VR") { Name = "PlayOn", AccessibleName = "Play in VR or on the monitor" };
+            panel.Controls.Add(new SettingRow("Play on", where) { NoLine = true });
+            var hint = Hint(VrDetail.RendererHasVr(state.RootOf(GameKind.GT7)) == false
+                ? "The installed renderer was built without VR (OpenXR). Leave this on Monitor: VR would show nothing in the headset and turns off some of the monitor's speed-ups."
+                : "VR: races in the headset with head tracking, the menus on a flat screen in front of you. Start the headset's software first. " +
+                  "More for the headset is on the Graphics page.");
+            hint.Name = "PlayOnHint";
+            panel.Controls.Add(hint);
+            bool reading = false;
+            Action read = delegate
+            {
+                reading = true;
+                try { where.SelectedIndex = VrDetail.ReadVr(SettingsOf(GameKind.GT7).Env) ? 1 : 0; }
+                finally { reading = false; }
+            };
+            read();
+            page.VisibleChanged += delegate { if (page.Visible) read(); }; // the Advanced page may have changed it
+            where.SelectedIndexChanged += delegate
+            {
+                if (reading) return;
+                var s = SettingsOf(GameKind.GT7);
+                VrDetail.Write(s.Env, VrDetail.Headset, where.SelectedIndex == 1 ? "1" : "0");
+                try { s.Save(); }
+                catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
+            };
+        }
+
         void BuildVrDetail(TableLayoutPanel graphicsPage)
         {
             var vr = Section(graphicsPage, "VR headset");
@@ -179,7 +298,10 @@ namespace RyGT
             vr.Controls.Add(Hint("Makes a difference on tracks that GT7 simplifies for the headset, such as Spa, Goodwood, Kyoto, Le Mans and Mount Panorama. " +
                                  "It acts on cars there too. Used in the headset only."));
 
-            vr.Controls.Add(Hint("Foveated rendering: the part you look at is drawn sharp, the rest coarser."));
+            var foveated = new ToggleRow { Text = "Foveated rendering", NoLine = true, AccessibleName = "Foveated rendering in VR" };
+            vr.Controls.Add(foveated);
+            vr.Controls.Add(Hint("The part you look at is drawn sharp, the rest coarser. Without eye tracking the sharp part stays in the middle. " +
+                                 "Off: everything is drawn at the outer resolution below. Takes effect when the game starts."));
             Func<string, int, int, int, Func<int, string>, Slider> focusSlider = delegate (string name, int least, int most, int large, Func<int, string> format)
             {
                 var slider = new Slider { Minimum = least, Maximum = most, SmallChange = 1, LargeChange = large, Size = new Size(310, 28), AccessibleName = name + " in VR", Format = format };
@@ -199,8 +321,24 @@ namespace RyGT
             var focusStandard = new Button { Text = "Default", Size = new Size(74, 26), Margin = new Padding(0, 1, 0, 1), AccessibleName = "Foveated rendering: default" };
             vr.Controls.Add(new SettingRow("All four back to the default", focusStandard));
             vr.Controls.Add(Hint("Percent of the resolution your headset asks for; above 100% the picture is finer than that and is scaled down. Wider and finer cost speed. " +
-                                 "Without eye tracking the focus stays in the middle. A larger eye movement leaves less sharp picture around quick glances. " +
+                                 "A larger eye movement leaves less sharp picture around quick glances. " +
                                  "Takes effect when the game starts."));
+
+            var color = new ToggleRow { Name = VrColor.On, Text = "Color correction", NoLine = true, AccessibleName = "Color correction in VR" };
+            vr.Controls.Add(color);
+            var colors = new Slider[VrColor.Settings.Length];
+            for (int i = 0; i < colors.Length; ++i)
+            {
+                var one = VrColor.Settings[i];
+                colors[i] = new Slider { Name = one.Name, Minimum = one.Least, Maximum = one.Most, SmallChange = 1, LargeChange = one.Step, Size = new Size(310, 28),
+                                         AccessibleName = one.Label + " in VR", Format = one.Format };
+                vr.Controls.Add(new SettingRow(one.Label, colors[i]));
+            }
+            var colorStandard = new Button { Name = "VrColorDefault", Text = "Default", Size = new Size(74, 26), Margin = new Padding(0, 1, 0, 1), AccessibleName = "Color correction: default" };
+            vr.Controls.Add(new SettingRow("All six back to the default", colorStandard));
+            vr.Controls.Add(Hint("Changes the race and the menus in the headset, not the picture on the monitor. Higher gamma lifts the dark parts. " +
+                                 "Temperature goes from cool to warm, tint from green to magenta. " +
+                                 "The switch takes effect when the game starts; if it was on then, the sliders also work while you play."));
 
             bool reading = false;
             var values = new List<double>();
@@ -212,6 +350,13 @@ namespace RyGT
                 {
                     var env = SettingsOf(GameKind.GT7).Env;
                     monitor.Checked = VrDetail.ReadMonitor(env);
+                    color.Checked = VrColor.IsOn(env);
+                    for (int i = 0; i < colors.Length; ++i)
+                    {
+                        colors[i].Value = VrColor.Settings[i].Read(env);
+                        colors[i].Enabled = color.Checked;
+                    }
+                    colorStandard.Enabled = color.Checked;
                     api.SelectedIndex = VrDetail.ReadDirect3D(env) ? 1 : 0;
                     string filled = VrDetail.ReadFill(env);
                     fillValues.Clear();
@@ -237,13 +382,14 @@ namespace RyGT
                     outer.Value = (int)Math.Round(eye);
                     still.Value = (int)Math.Round(move * 10);
                     bool on = RigPrograms.On(env, VrFocus.On);
-                    foreach (Control one in new Control[] { sharpness, width, outer, still, outline, focusStandard }) one.Enabled = on;
+                    foreach (Control one in new Control[] { sharpness, width, still, outline, focusStandard }) one.Enabled = on;
+                    foveated.Checked = on;
                     outline.Checked = VrDetail.Read(env, VrFocus.Outline, 0) == 1;
                     width.Enabled = on && widthKnown;
-                    outer.Enabled = on && outerKnown;
+                    outer.Enabled = outerKnown; // without the focus it is the whole picture's
                     width.Invalidate();
                     outer.Invalidate();
-                    load.Text = on ? VrFocus.Says(headset, eye, wide, density, move) : "Off: turn on " + VrFocus.On + " on the Advanced page.";
+                    load.Text = on ? VrFocus.Says(headset, eye, wide, density, move) : VrFocus.SaysOff(env, headset);
                     values.Clear();
                     values.AddRange(VrDetail.SceneryValues);
                     scenery.Items.Clear();
@@ -275,9 +421,24 @@ namespace RyGT
             read();
             graphicsPage.VisibleChanged += delegate { if (graphicsPage.Visible) read(); }; // the Advanced page may have changed them
             cars.ValueChanged += delegate { write(VrDetail.Cars, VrDetail.Text(cars.Value / 10.0)); };
+            Action<Action<List<EnvVar>>> writeColor = delegate (Action<List<EnvVar>> change)
+            {
+                if (reading) return;
+                writeFocus(change);
+                VrColor.Tell(state.RootOf(GameKind.GT7), SettingsOf(GameKind.GT7).Env);
+            };
+            color.CheckedChanged += delegate { writeColor(env => VrDetail.Write(env, VrColor.On, color.Checked ? "1" : "0")); };
+            for (int i = 0; i < colors.Length; ++i)
+            {
+                var slider = colors[i];
+                var one = VrColor.Settings[i];
+                slider.ValueChanged += delegate { writeColor(env => VrDetail.Write(env, one.Name, one.Text(slider.Value))); };
+            }
+            colorStandard.Click += delegate { writeColor(env => { foreach (var one in VrColor.Settings) VrDetail.Write(env, one.Name, one.Text(one.Standard)); }); };
             monitor.CheckedChanged += delegate { write(VrDetail.Monitor, monitor.Checked ? "1" : "0"); };
             api.SelectedIndexChanged += delegate { if (api.SelectedIndex >= 0) write(VrDetail.Direct3D, api.SelectedIndex == 1 ? "1" : "0"); };
             fill.SelectedIndexChanged += delegate { if (fill.SelectedIndex >= 0) write(VrDetail.Fill, fillValues[fill.SelectedIndex]); };
+            foveated.CheckedChanged += delegate { writeFocus(env => { if (foveated.Checked) VrDetail.Write(env, VrFocus.On, "1"); else env.RemoveAll(e => e.Name == VrFocus.On); }); };
             outline.CheckedChanged += delegate { write(VrFocus.Outline, outline.Checked ? "1" : "0"); };
             sharpness.ValueChanged += delegate { writeFocus(env => { VrDetail.Write(env, VrFocus.Density, sharpness.Value / 100.0); keepWidth(env); }); };
             width.ValueChanged += delegate { writeFocus(env => VrDetail.Write(env, VrFocus.Width, width.Value)); };

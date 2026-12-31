@@ -27,7 +27,6 @@
 #include "ryty_gpu/ryty_vr_ab.h"
 #include "ryty_gpu/ryty_vr_stats.h"
 #include "ryty_gpu/ryty_vr_times.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/vk_async_compute.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "common/nvtx.h"
@@ -358,7 +357,6 @@ void Scheduler::CommandThread(std::stop_token stoken) {
             commands.WaitForWork(position, stoken);
             continue;
         }
-        SLOW_TURN(Vulkan); // DIAG-SGT-531
         Common::UpdateCoreOwner(2, true); // PERF-GT7-048
 #ifndef NDEBUG
         const auto start = std::chrono::steady_clock::now();
@@ -572,7 +570,7 @@ void Scheduler::PopPendingOperations() {
     // PERF-045: called before every draw; reading the timeline semaphore is a driver call, so
     // only when an operation waits for the GPU. Submits and Scheduler::IsFree refresh it too.
     // -DisablePerf 57 reads it every time.
-    static constinit Common::ReadOnce<bool> skip_idle_refresh_once;
+    READ_ONCE(bool, skip_idle_refresh_once);
     const bool skip_idle_refresh = skip_idle_refresh_once([&] { return Common::PerfFeatureEnabled(57); });
     // PERF-SGT-469
     if (skip_idle_refresh && !has_pending_ops.load(std::memory_order_acquire)) {
@@ -679,7 +677,7 @@ u64 Scheduler::SubmitExecution(SubmitInfo& info) {
     }
 #endif
 
-    if (instance.IsIntel()) {
+    if (instance.Intel().session) {
         EndSession(); // FIX-188: Intel Arc (#65)
     }
 
@@ -693,7 +691,7 @@ u64 Scheduler::SubmitExecution(SubmitInfo& info) {
 #ifndef NDEBUG
     const auto callback_end = std::chrono::steady_clock::now();
 #endif
-    if (!instance.IsIntel()) {
+    if (!instance.Intel().session) {
         EndSession();
     }
 

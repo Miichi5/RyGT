@@ -6,6 +6,7 @@
 
 #version 450
 #extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -35,7 +36,9 @@ layout(push_constant) uniform Push {
     uint near_goes; // PERF-GT7-952: the wheel, the hands and the wipers go on too
     vec4 hidden; // of the wide view, in pixels: under the sharp one
     vec2 jitter; // PERF-GT7-1171: how far this picture was drawn aside for the TAA, in the view's pixels; 0: leave it in the motion
+    uint color_0, color_1, color_2, color_3; // FEAT-GT7-1283: `scene` is as the game drew it, the pictures are corrected
 };
+#include "vr_color.glsl"
 
 float Away(float depth) {
     return min(near * far / (depth * (far - near) + near), 60000.0);
@@ -69,7 +72,7 @@ void main() {
         }
     }
     const vec3 lies = texelFetch(scene, at, 0).rgb, seen = texelFetch(whole, at, 0).rgb;
-    imageStore(under, at, vec4(lies, any(greaterThan(abs(seen - lies), vec3(1.5 / 255.0))) ? 1.0 : 0.0));
+    imageStore(under, at, vec4(Colored(lies, uvec4(color_0, color_1, color_2, color_3)), any(greaterThan(abs(seen - lies), vec3(1.5 / 255.0))) ? 1.0 : 0.0));
 
     float z = Away(depth);
     const bool drop = drops != 0u && (texelFetch(stencils, at, 0).r & 0x04u) != 0u;

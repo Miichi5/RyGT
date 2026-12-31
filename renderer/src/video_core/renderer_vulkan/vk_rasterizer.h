@@ -737,8 +737,8 @@ private:
         std::unique_ptr<Shader::Info> info;
         u64 identity{};
         u8 num_buffers{}, num_images{}, num_samplers{}; ///< PERF-GT7-721: of info, to fetch its lists by
+        u64 run{}; ///< FEAT-SGT-094: SelectedStage::run of what was put in last (PERF-SGT-577: in the line of the others)
         std::array<u32, Shader::NUM_USER_DATA_REGS> user_data{};
-        u64 run{}; ///< FEAT-SGT-094: SelectedStage::run of what was put in last
     };
     /// FEAT-SGT-022 step 2: what one recorder thread installs and reads for the draw it records.
     /// Its own shadow infos, so two recorders binding the same shader never write one copy.
@@ -812,7 +812,9 @@ private:
     /// recorder sees, else looked up here. With PERF-047 the draw's infos are the copies.
     const GraphicsPipeline* AcquireGraphicsPipeline(const DrawIndirectParams& params,
                                                     bool selected_allowed,
-                                                    std::shared_ptr<const void>* owner = nullptr);
+                                                    std::shared_ptr<const void>* owner = nullptr,
+                                                    const std::shared_ptr<const void>** lent = nullptr);
+    // PERF-SGT-578: `lent`: the selection's own owner instead of a copy in `owner`, for as long as the selection is there (the draw).
     /// FIX-198: as AcquireGraphicsPipeline selecting here, but a pipeline (and its shaders)
     /// still building is waited for instead of the draw being skipped.
     /// FIX-GT7-109: with a deadline, null when the draw's shaders or pipeline weren't ready by

@@ -26,7 +26,7 @@ struct Feel {
 
 class CarFeel {
 public:
-    float amount = 0.5f; ///< FfbFeel / 100; 0: nothing changes
+    float amount = 0.0f; ///< FfbFeel / 100; 0: nothing changes
 
     /// The car after a step of the game; `hand`: the wheel, degrees, + right.
     Feel Step(double time, const RytyRig::Car& car, float hand) {

@@ -136,7 +136,7 @@ static u64 SwitchesHash() {
         "BUFFER_JUNK_FILTER", "DEPTH_CLIP_CONTROL", "DEPTH_MIN_OFFSET", "DIRECT",
         "DIRECT_LOAD_GROUPS", "DISCARD_KILL", "FLOAT64", "FLOAT_ATOMIC_EXACT", "FMASK_KEY",
         "FP32_IMAGE_ATOMICS", "FP64_IMMEDIATES", "FRAGMENT_IN_PLACE", "GARBAGE_VSHARP_PLAIN",
-        "HDR_PAPER_WHITE_NITS", "INTERP_BY_ATTRIBUTE", "INVARIANT_POSITION", "JOINED_MAD",
+        "HDR_PAPER_WHITE_NITS", "INTERP_BY_ATTRIBUTE", "INVARIANT_POSITION", "JOINED_MAD", "JOINED_PIXEL_MATH",
         "LANE_READ_UNBRANCH",
         "LDS_BARRIERS", "LEARNED_DIRECT", "LOOP_CAP", "MANUAL_INTERP", "MANUAL_INTERP_ALL", "MED3_NAN",
         "MSAA_ARRAY_SAMPLE", "NAN_TRACE", "NATIVE", "NATIVE_CUBE", "NEO_PIXEL_RATE", "NEO_SAMPLE0",
@@ -196,6 +196,7 @@ std::string PipelineCache::PrecompiledFingerprint() {
     // GFX-GT7-371: count this up when RytyVr::FocusPatch, GlassPatch, EyesPatch, InterfacePatch, RainPatch or TaaPatch (vr_taa.frag) changes what it writes.
     if (RytyVr::FocusWanted()) version += RytyVr::HeapViews() ? "|vr-places-34" : Common::BindlessOn() ? "|vr-places-33" : "|vr-places-32"; // FIX-GT7-951
     if (RytyVr::BindlessPairs()) version += "|pairs-1"; // PERF-GT7-1155: (count this up when EyesPatchCode changes what it writes with bindless)
+    if (Common::VrAsked() && !instance.IsShadingRateAttachmentOn()) version += "|no-rates"; // FIX-GT7-1284: until then every pipeline had the flag
 #ifdef RYGT_VR_DEV
     if (const u64 probe = RytyVr::Probe::Init(instance)) version += fmt::format("|probe2-{:x}", probe); // DIAG-GT7-782
 #endif

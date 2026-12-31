@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
     const auto steps = All<Step>(argv[1]); const auto wheel = All<Record>(argv[2]);
     if (steps.empty() || wheel.empty()) return 1;
     long long hz; std::memcpy(&hz, wheel[0].b, 8);
-    RytyWheel::CarFeel feel; if (argc > 4) feel.amount = float(std::atof(argv[4]));
+    RytyWheel::CarFeel feel; feel.amount = argc > 4 ? float(std::atof(argv[4])) : .5f;
     std::FILE* out = std::fopen(argv[3], "wb"); size_t w = 1; float hand = 0;
     for (const Step& s : steps) {
         double time; std::memcpy(&time, s.b, 8);

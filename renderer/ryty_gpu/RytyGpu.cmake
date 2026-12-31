@@ -167,6 +167,8 @@ ryty_add_library(ryty_gpu libSceVideoOut
         ryty_gpu/ryty_fault_xstate.cpp
         ryty_gpu/ryty_input_bridge.cpp
         ryty_gpu/ryty_controller_overlay.cpp
+        # FEAT-RT-183: the in-game Wheel & FFB window.
+        ryty_gpu/ryty_wheel_overlay.cpp
         ryty_gpu/ryty_camera_overlay.cpp
         ryty_gpu/ryty_camera_settings.cpp
         ryty_gpu/ryty_camera_runtime.cpp
@@ -190,7 +192,6 @@ ryty_add_library(ryty_gpu libSceVideoOut
         ryty_gpu/gt7_scene.cpp
         # PERF-SGT-501: a race's next picture is handed over while the card draws the last one.
         ryty_gpu/gt7_late_frames.cpp
-        ryty_gpu/gt7_exposure_log.cpp
         ryty_gpu/ryty_wheel.cpp
         # FEAT-GT7-464: Gran Turismo Sophy for the PS4 game's computer cars (ryty_sophy.h).
         ryty_gpu/ryty_sophy.cpp
@@ -248,6 +249,7 @@ ryty_add_library(ryty_gpu libSceVideoOut
         src/video_core/renderer_vulkan/vk_rasterizer_native_temporal.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_section.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_smooth_mirror.cpp
+        src/video_core/renderer_vulkan/vk_rasterizer_native_raised.cpp
         src/video_core/renderer_vulkan/smooth_mirror.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_prepared.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_dispatch.cpp
@@ -275,8 +277,12 @@ target_compile_definitions(ryty_gpu PRIVATE RYTY_HAS_CPU_PATCHES=1
     $<${SHADGT_DIAGNOSTICS_ON}:RYTY_DIAG=1>)
 
 # FEAT-GT7-300: VR needs Khronos's OpenXR SDK (its static loader); without it the switch does nothing.
-set(RYGT_OPENXR_SDK "" CACHE PATH "The OpenXR-SDK source folder, for GT7 in a headset")
+# FIX-GT7-1300: the submodule by default, so every build has VR; -DRYGT_OPENXR_SDK= builds without.
+set(RYGT_OPENXR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/externals/openxr-sdk" CACHE PATH "The OpenXR-SDK source folder, for GT7 in a headset (empty: no VR)")
 if (RYGT_OPENXR_SDK)
+    if (NOT EXISTS "${RYGT_OPENXR_SDK}/CMakeLists.txt")
+        message(FATAL_ERROR "No OpenXR SDK in ${RYGT_OPENXR_SDK}: run git submodule update --init --recursive, or build without VR (-DRYGT_OPENXR_SDK=)")
+    endif()
     set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
     set(BUILD_WITH_SYSTEM_JSONCPP OFF CACHE BOOL "" FORCE)
     set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)

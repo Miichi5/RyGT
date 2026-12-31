@@ -137,8 +137,8 @@ float MonitorAspect();
 /// The commands of RecordFrame were submitted and signal `tick`.
 void FrameSubmitted(Scheduler& scheduler, u64 tick);
 
-/// Foveated rendering (SHADGT_VR_FOVEATION, on by default): fewer pixel shader runs away from where
-/// the eyes look. Every game pipeline must then allow a shading rate attachment.
+/// Block rates (SHADGT_VR_RATES, 0 by default; SHADGT_VR_FOVEATION=0: never): fewer pixel shader runs away from where
+/// the eyes look. Every game pipeline must then allow a shading rate attachment. The focus area is another thing.
 bool WantsFoveation();
 /// The shading rates for a pass that draws both eyes' scene; nothing for any other pass. Passes without
 /// depth put the finished picture together: cheap, and coarse there turns every edge into blocks. From

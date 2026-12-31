@@ -11,7 +11,7 @@ using namespace RytyWheel;
 static int bad = 0;
 static void Check(bool good, const char* what) { std::printf("%s  %s\n", good ? "ok  " : "BAD ", what), bad += !good; }
 struct Sim {
-    double t = 1; float v = 25, side = 0, yaw = 0, hand = 0, hand_speed = 0, grip_rear = 1, gas = 0, force = 0; CarFeel feel; Feel now; ForceShaper shaper{ForceSettings{}};
+    double t = 1; float v = 25, side = 0, yaw = 0, hand = 0, hand_speed = 0, grip_rear = 1, gas = 0, force = 0; CarFeel feel = [] { CarFeel half; half.amount = .5f; return half; }(); Feel now; ForceShaper shaper{ForceSettings{}};
     float most_push = 0, least = 1; int turns = 0; bool other = false, waves = false; float other_hand = 0; float last_dir = 0; float ratio = 15; RytyRig::Car set; float half = 1.3f; int late = 0; std::deque<Feel> old_feel; std::deque<float> old_force; float swing = 0;
     static float Tyre(float slip) { const float x = slip / 0.095f; return 9.0f * std::sin(1.45f * std::atan(1.35f * x)); } // m/s2, best at 5 to 6 degrees
     // `hold`: the driver's torque on the wheel, Nm, for (time, hand)

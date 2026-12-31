@@ -64,7 +64,7 @@ std::shared_ptr<PipelineCache::PipelineBuild> PipelineCache::MakePipelineBuild()
 // read-ahead builds only real draws ahead in the command stream, so they are kept too. Compute
 // pipelines still keep their key only when a dispatch installs them.
 static bool KeysAtBuildEnd() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_KEYS_AT_BUILD_END");
         return !(env && env[0] == '0');
@@ -206,7 +206,7 @@ void PipelineCache::NoteAsyncSkip(const std::shared_ptr<PipelineBuild>& build, b
 
 bool PipelineCache::SkippedReadFirst() {
     // FIX-SGT-048: see skipped_picture_read.h. SHADGT_SKIPPED_READ_FIRST=0: as before.
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_SKIPPED_READ_FIRST");
         return !(env && env[0] == '0');
@@ -246,7 +246,7 @@ void PipelineCache::PromoteHudBuild(const std::shared_ptr<PipelineBuild>& build)
     // moved to the front of the queue, once. Not `urgent`: that would also compile it above normal
     // priority (FinishBuild), and in a race the compiles stay below the game's threads. The job
     // left in its old place finds it started and does nothing. SHADGT_HUD_BUILDS_FIRST=0: in order.
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_HUD_BUILDS_FIRST");
         return !(env && env[0] == '0');
@@ -448,12 +448,15 @@ void PipelineCache::UpdateCatchUp(std::chrono::steady_clock::time_point now) {
     // FIX-GT7-1259: opponents with a paint not seen before turned black in the headset: with two builds at once their distant models
     // stayed without paint for 10 to 15 s after the start. The view of the car before the start is flat, slow anyway, and draws them
     // already: as many builds as in a menu until the driver sits in the car; then two, or four while something seen is missing.
+    // On a monitor, in both games: nothing is held back before the countdown anyway (RacePlayState), and from there on
+    // two or four too, but never more than a menu's on a small processor: with four at once its submits waited for the driver (FIX-GT7-109).
     if (state.in_play && PipelineBuildWorkers::PlayWidthMoves() && now - state.width_checked >= std::chrono::milliseconds{100}) {
         state.width_checked = now;
-        u32 width = RytyVr::HeadsetRuns() && RytyRaceRunning() && !RytyReplayPlaying() ? ~0u : 0; // (0: two; a race on the monitor, a flat replay)
-        if (RytyVr::InStereo()) {
+        const bool headset = RytyVr::HeadsetRuns();
+        u32 width = headset && RytyRaceRunning() && !RytyReplayPlaying() ? ~0u : 0; // (0: two)
+        if (RytyVr::InStereo() || (!headset && RytyRaceRunning())) {
             std::scoped_lock lk2{on_screen_mutex};
-            width = on_screen.empty() ? 0 : 4;
+            width = on_screen.empty() ? 0 : headset ? 4 : build_workers->SomeMoreInPlay();
         }
         if (width != state.play_width) build_workers->SetPlayWidth(state.play_width = width);
     }

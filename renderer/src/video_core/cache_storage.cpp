@@ -272,6 +272,12 @@ void DataBase::Open() {
                     !(env && *env) && Vulkan::LdsBarriersInStoreVersion()) {
                     parts += ", lds barriers";
                 }
+                if (Vulkan::IntelShadersInStoreVersion()) { // FIX-SGT-558
+                    parts += ", intel barriers wait, corners by hand"; // and FIX-SGT-564
+                }
+                if (Vulkan::VertexOrderCheckInStoreVersion()) { // FIX-SGT-554
+                    parts += ", order check at 26";
+                }
                 // PERF-SGT-151: AMD's older compiler interpolates by hand only the attributes
                 // read with V_INTERP_MOV; stores made with every attribute by hand stay apart.
                 if (const char* env = std::getenv("SHADGT_MANUAL_INTERP_ALL");
@@ -343,12 +349,19 @@ void DataBase::Open() {
                 if (Shader::RelaxedFloat()) {
                     parts += ", relaxed float";
                 }
-                if (Shader::JoinedMad()) { // PERF-SGT-479
-                    // FIX-GT7-912
-                    parts += Common::IsGt7() ? ", joined mad v2" : ", joined mad";
+                if (Vulkan::NoVertexInputReads()) { // FIX-SGT-552
+                    parts += ", raw inputs interpolated";
                 }
-                if (Shader::InterpByAttribute()) {
-                    parts += ", interp by attribute (switch)";
+                if (Shader::JoinedPixelMath()) { // PERF-SGT-548
+                    parts += ", joined pixel math";
+                }
+                if (Shader::JoinedMad()) { // PERF-SGT-479
+                    parts += ", joined mad v3"; // FIX-SGT-574
+                }
+                // PERF-SGT-547: NVIDIA only; AMD's stores keep their name.
+                if (Shader::InterpByAttribute() &&
+                    Vulkan::GetStoreGpuFamily() == Vulkan::StoreGpuFamily::Other) {
+                    parts += ", interp by GPU";
                 }
                 if (const u32 cap = Shader::LoopCap(); cap != 0) { // FEAT-SGT-539
                     parts += fmt::format(", loop cap {}", cap);

@@ -128,6 +128,8 @@ template<class F> auto TimedProofInvoke(ProofPhaseStats&,bool,F&& fn) {
 
 bool RytyGt7RacePaused();
 bool RytyRaceStartSignal(); // GAME-006: a hook reads the race's state
+bool RytyRaceRunning();     // the same: from the countdown to the finish, not while paused, never in a replay
+bool RytyIdleDemo();        // FEAT-SGT-387
 namespace {
 
 
@@ -870,7 +872,7 @@ void NativeRenderer::YieldToMappingChanges() {
     // lets it in before its next lock; at most 4 ms, so a lock this thread already holds
     // further up cannot deadlock it. Off unless SHADGT_UNMAP_HANDOFF=1: A/B runs at Autopolis came
     // out even (the long waits are one draw building a region, not lock starvation).
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_UNMAP_HANDOFF");
         return env && env[0] == '1';
@@ -909,10 +911,11 @@ bool Rasterizer::ChecksRepeats() {
 
 // PERF-GT7-999 (SHADGT_DRAW_REPEAT=u, bindless): the repeats are drawn, and the tables they take as uploaded are read back.
 bool Rasterizer::ChecksTables() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_DRAW_REPEAT");
         return Common::BindlessOn() && env && (env[0] == 'u' || env[0] == 'c') && DrawRepeatMode() != 0;
-    }();
+    });
     return on;
 }
 
@@ -1112,11 +1115,16 @@ u32 NativeRenderer::FoldOf(const Targets& targets, const GraphicsPipeline& pipel
 // PERF-GT7-1199 (SHADGT_GT7_SKIP_HIDDEN_WET=0: off): see hidden_draws.h. What is left out costs the recorder nothing but this look-up.
 // FIX-SGT-529: with a headset only, unless asked for: what comes back into view is up to some six pictures late, and on a monitor each picture is to be GT7's own.
 static bool WetSkipOn() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_GT7_SKIP_HIDDEN_WET");
         return Common::IsGt7() && (env && *env ? env[0] != '0' : Common::VrAsked());
-    }();
+    });
     return on;
+}
+// Only while somebody drives: where the camera jumps (a replay's cuts, photos) what comes into view would be missing for some pictures.
+static bool WetSkipNow() {
+    return RytyRaceRunning() && !RytyIdleDemo(); // (the demo at the title is a race with such cuts)
 }
 bool NativeRenderer::IsWetView() const {
     const Stream& s = Ctx().stream;
@@ -1181,7 +1189,7 @@ bool NativeRenderer::LeaveOutOfWetView(bool is_indexed, u32 index_offset) {
     }
     const auto what = WhatIsDrawn(*selected, regs, is_indexed, index_offset);
     const u64 key = XXH3_64bits(what.data(), sizeof(what));
-    const auto say = w.draws.Next(key, frame, plain && IsWetView() && regs.color_buffers[0].Address() == w.target && RytyVr::Ab::Side('}'));
+    const auto say = w.draws.Next(key, frame, plain && WetSkipNow() && IsWetView() && regs.color_buffers[0].Address() == w.target && RytyVr::Ab::Side('}'));
     if (say == HiddenDraws::Say::LeaveOut) return ++w.left_out, w.left_out_job = r.Rec().job, w.left_out_what = what, true;
     ++w.drawn;
     if (say == HiddenDraws::Say::DrawAndAsk) w.asks = plain && !WritesMemory(*selected->pipeline); // (never asked: never left out)
@@ -1568,10 +1576,11 @@ bool NativeRenderer::JoinNext(u32 index_offset) {
 constexpr u64 kSprayProgram = 0xdf9189f9;
 
 static bool EmptySprayOn() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_VR_EMPTY_SPRAY");
         return env && env[0] == '1' && Common::IsGt7() && RytyVr::SprayWanted();
-    }();
+    });
     return on;
 }
 
@@ -1785,7 +1794,7 @@ bool NativeRenderer::RepeatTables(std::span<const Shader::Info* const> stages, c
         }
         b.images.clear();
         b.image_places.clear();
-        b.sampled.clear();
+        b.sampled.clear(), b.quiet = 0;
         b.stored.clear();
         b.image_entries.clear();
         b.cube_parts.clear();
@@ -2099,7 +2108,7 @@ bool NativeRenderer::RepeatDraw(bool is_indexed, u32 index_offset, const Indirec
         }
         if (good) {
             NoteSkippedReads(b, stages[u32(Shader::SwStage::Fragment)]);
-            for (const auto* const entry : b.sampled) s.read.Add(entry, s.hud);
+            NotePicturesRead(s, b.sampled);
         }
     } else if (good) {
         if (!bindless) b.images.assign(before.images.begin(), before.images.end());
@@ -2381,7 +2390,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         }
     } stream_unwind_guard{*this};
-    if (ParallelRecordingRequested() && !parallel_sidecar_init_failed.load(std::memory_order_relaxed) && RytyGtsInRace() && !r.instance.IsIntel() && !FindParallelRuntime(this)) {
+    if (ParallelRecordingRequested() && !parallel_sidecar_init_failed.load(std::memory_order_relaxed) && RytyGtsInRace() && !r.instance.Intel().list && !FindParallelRuntime(this)) {
         try {
             auto sidecar=std::make_unique<ParallelRuntime>();
             sidecar->ahead_context=FindAheadBlocking(this);
@@ -2675,7 +2684,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     bool quad_triangles = quad_list && !indirect && Common::PerfFeatureEnabled(28) &&
                           u64(regs.num_indices) / 4 * 6 * sizeof(u32) <= MaxQuadIndexBytes;
     // OPT-010: the draw a game job thread prepared, if any (job threads prepare direct draws).
-    static constinit Common::ReadOnce<bool> prepare_once;
+    READ_ONCE(bool, prepare_once);
     const bool prepare = prepare_once([&] { return PrepareEnabled(); });
     PreparedDraw* prepared = nullptr;
     if (prepare && !indirect && !r.FrameDumpCollecting() && PrepareScope()) { // NAT-161: direct draws only
@@ -2706,17 +2715,19 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         if (const auto* selection = r.Rec().selected_pipeline) changed_tag = selection->seen_tag;
     }
     // FEAT-SGT-083 (M2): the draw's identity tag, for its retained draw (plain direct draws).
-    static const bool retained_on = RetainedDrawsOn();
+    READ_ONCE(bool, retained_on_once);
+    const bool retained_on = retained_on_once([&] { return RetainedDrawsOn(); });
     u64 retained_tag = 0;
     bool retained_verify = false;
     if (retained_on && !prepared && !indirect && !quad_list && !world_hud && !use_game_taa && !binder &&
         !r.FrameDumpCollecting()) {
         const auto* selection = r.Rec().selected_pipeline;
         retained_tag = selection && !selection->is_quad_list && !selection->indirect ? selection->seen_tag : 0;
-        static const bool verify_env = [] {
+        READ_ONCE(bool, verify_env_once);
+        const bool verify_env = verify_env_once([] {
             const char* env = std::getenv("SHADGT_RETAINED_VERIFY");
             return env && env[0] == '1';
-        }();
+        });
         retained_verify = retained_tag && (verify_env || selection->retained_verify);
         retained.counts[9] += retained_tag == 0;
     }
@@ -2743,7 +2754,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // OPT-012: when the command thread didn't select (it saw the prepared draw), the job
     // thread's selection is installed and trusted.
     bool trusted = false;
-    std::shared_ptr<const void> pipeline_owner;
+    std::shared_ptr<const void> own_owner;
+    const std::shared_ptr<const void>* lent_owner = nullptr; // PERF-SGT-578
     // NAT-161: as the old path's DrawIndirect: the vertex shader reads the base vertex and
     // first instance the CP would write into its user data SGPRs from the BaseVertex and
     // BaseInstance built-ins, i.e. from the draw's arguments.
@@ -2764,12 +2776,12 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         if (prepared && !quad_list && r.Rec().selected_pipeline == nullptr && prepared->pipeline &&
             PipelineOwnerMatches(prepared->pipeline, prepared->pipeline_keepalive)) {
             if (const GraphicsPipeline* installed = InstallPrepared(*prepared)) {
-                pipeline_owner = prepared->pipeline_keepalive;
+                own_owner = prepared->pipeline_keepalive;
                 trusted = true;
                 return installed;
             }
         }
-        return r.AcquireGraphicsPipeline(params, !indirect && !quad_list, &pipeline_owner);
+        return r.AcquireGraphicsPipeline(params, !indirect && !quad_list, &own_owner, &lent_owner);
     }();
 #ifndef NDEBUG // PERF-SGT-025: a lock and a key search per draw in Pro mode, for log lines
     NoteSampleLocations(regs); // DIAG-GTS-507
@@ -2797,7 +2809,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         pipeline = r.AcquireGraphicsPipelineWaiting(
             params,
             harmful_wait ? std::chrono::steady_clock::time_point::max() : OneOffDeadline(),
-            &pipeline_owner); // FIX-GT7-109, FIX-GT7-121
+            &own_owner); // FIX-GT7-109, FIX-GT7-121
         one_off_wait_ns_frame += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          std::chrono::steady_clock::now() - wait_start)
                                          .count()); // FIX-GT7-102
@@ -2844,7 +2856,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // otherwise, as for any draw in a race. Left to the selection only, some of GT7's one-off
         // pictures were never looked up again and stayed missing for the whole race (their skips
         // kept growing with the compile queue empty).
-        pipeline = r.AcquireGraphicsPipeline(params, false, &pipeline_owner);
+        pipeline = r.AcquireGraphicsPipeline(params, false, &own_owner);
         if (pipeline) {
             WatchOneOffs(regs, false);
         } else {
@@ -3019,7 +3031,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                     g_game_in_play.load(std::memory_order_relaxed)
                         ? OneOffDeadline()
                         : std::chrono::steady_clock::time_point::max(),
-                    &pipeline_owner);
+                    &own_owner);
                 static std::atomic<u32> fresh_logged{};
                 if (const u32 n = fresh_logged++; n < 64 || n % 500 == 0) {
                     if (pipeline) {
@@ -3046,6 +3058,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             return;
         }
     }
+    const std::shared_ptr<const void>& pipeline_owner = lent_owner ? *lent_owner : own_owner;
     ASSERT_MSG(PipelineOwnerMatches(pipeline, pipeline_owner), "Graphics pipeline owner mismatch");
 #ifndef NDEBUG
     r.pipeline_cache.TraceRecorderSelected(*pipeline, DrawIndirectParams{
@@ -3122,11 +3135,15 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     }
 #endif
     // FEAT-SGT-095: a draw that changes neither state nor pipeline does only what is its own.
-    bool check_repeat = false;
-    if (after_plain && !indirect && !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag) {
-        const Repeat repeat = RepeatDraw(regs, *pipeline, pipeline_owner, is_indexed, index_offset);
-        if (repeat == Repeat::Done) return;
-        check_repeat = repeat == Repeat::Check;
+    bool check_repeat = false, repeat_other_state = false;
+    if (after_plain && (!indirect || Native::RepeatDrawsOfAnyState()) && !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag) {
+        const Repeat repeat = RepeatDraw(regs, *pipeline, pipeline_owner, is_indexed, index_offset, indirect);
+        if (repeat == Repeat::Done) {
+            indirect_skip.skipped = nullptr; // NAT-161: drawn
+            return;
+        }
+        check_repeat = repeat != Repeat::No;
+        repeat_other_state = repeat == Repeat::CheckOther;
     }
     const u64 repeat_list = Ctx().stream.serial, repeat_pass = Ctx().stream.pass_serial;
     bool repeat_state = true;
@@ -3146,7 +3163,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         CardWrites::NoteDraw(frame, arguments_vs ? arguments_vs->pgm_hash : 0, indirect->address,
                              r.scheduler.CurrentTick()); // DIAG-GT7-458
 #ifdef RYGT_VR_DEV
-        static const bool cull_watch = std::getenv("RYGT_CULL_WATCH") != nullptr; // DIAG-GT7-457
+        READ_ONCE(bool, cull_watch_once);
+        const bool cull_watch = cull_watch_once([&] { return std::getenv("RYGT_CULL_WATCH") != nullptr; }); // DIAG-GT7-457
         if (cull_watch && !in_async && arguments_vs &&
             !CullWatch::Draw(indirect->address, arguments->args, arguments->args_offset, arguments_vs->pgm_hash, frame)) {
             ++stats.skipped; // the card would be lost
@@ -3155,7 +3173,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
 #endif
 #ifdef SHADGT_DIAGNOSTICS // PERF-SGT-470
         // DIAG-211 (diagnosis): a watched shader's arguments as the GPU reads them.
-        static const bool watching = Common::DiagEnv("SHADGT_WATCH_SHADERS") != nullptr;
+        READ_ONCE(bool, watching_once);
+        const bool watching = watching_once([&] { return Common::DiagEnv("SHADGT_WATCH_SHADERS") != nullptr; });
         if (watching && frame % 10 == 0) {
             for (const auto* stage : pipeline->GetStages()) {
                 if (stage && IsWatchedShader(stage->pgm_hash)) {
@@ -3184,7 +3203,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     }
 
     // Experimental post-process resolution: only the known full-screen composition draw.
-    static constinit Common::ReadOnce<bool> low_composition_once;
+    READ_ONCE(bool, low_composition_once);
     const bool low_composition = low_composition_once([] {
         const char* env = std::getenv("SHADGT_LOW_RES_COMPOSITION");
         return env && env[0] == '1';
@@ -3703,7 +3722,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // a white record equal to the black one. Why the taller menus are split at all while the
     // ultrawide ones are not is not known. The DLSS path keeps its own rule above, as merged.
     // RYGT_GT7_INTERFACE_INLINE=0: off.
-    static constinit Common::ReadOnce<bool> interface_inline_once;
+    READ_ONCE(bool, interface_inline_once);
     const bool interface_inline = interface_inline_once([] {
         const char* env = std::getenv("RYGT_GT7_INTERFACE_INLINE");
         return Common::IsGt7() && !Gt7TemporalRequested() && !(env && env[0] == '0');
@@ -3790,7 +3809,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     const Shader::Info* const retained_fs = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     // M2 (SHADGT_RETAINED_M2=1, off): PreparedDraw's commit as the hit; it cost more than the
     // bind it replaced (5.1 against 3.3 us a draw). M3 below is the retained draw.
-    static constinit Common::ReadOnce<bool> retained_m2_once;
+    READ_ONCE(bool, retained_m2_once);
     const bool retained_m2 = retained_m2_once([] {
         const char* env = std::getenv("SHADGT_RETAINED_M2");
         return env && env[0] == '1';
@@ -4022,10 +4041,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // allocated for the scene (1280x720): it read other resources' data, a dark band across
         // the screen. Taken at the scene's size there, as the game has it without the output
         // patch (all zeros). SHADGT_DLSS_COMPOSITION_CLAMP=0: as before.
-        static const bool composition_clamp = [] {
+        READ_ONCE(bool, composition_clamp_once);
+        const bool composition_clamp = composition_clamp_once([] {
             const char* env = std::getenv("SHADGT_DLSS_COMPOSITION_CLAMP");
             return !(env && env[0] == '0');
-        }();
+        });
         auto& clamp = VideoCore::g_texture_extent_clamp;
         clamp = {};
         if (composition_clamp && Common::IsGt7() && RytyUpscale::GuestOutputDlss()) {
@@ -4159,7 +4179,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         if (vertex_record) FillVertexState(*vertex_record, vertex_index);
         vertex_record = nullptr;
     };
-    const bool recordable = !indirect && !quad_triangles && !pipeline->LdsEmulation() &&
+    // (PERF-SGT-581: an indirect draw's vertices and indices hang on the same registers; only its counts lie in the card's memory.)
+    const bool recordable = (!indirect || Native::RepeatDrawsOfAnyState()) && !quad_triangles && !pipeline->LdsEmulation() &&
                             !ParallelRecordingRequested();
     {
         PhaseClock clock{stats.phase_ns[5]};
@@ -4172,10 +4193,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             // PERF-SGT-463: emptied in place. Assigning a new state built and copied six
             // 32-entry arrays' bookkeeping at every draw (2% of the recorder's time in GT7's
             // paused Tokyo cockpit replay). SHADGT_VERTEX_STATE_ASSIGN=1: as before.
-            static const bool assign_state = [] {
+            READ_ONCE(bool, assign_state_once);
+            const bool assign_state = assign_state_once([] {
                 const char* env = std::getenv("SHADGT_VERTEX_STATE_ASSIGN");
                 return env && env[0] == '1';
-            }();
+            });
             if (assign_state) {
                 vertex_index = {};
             } else {
@@ -4257,9 +4279,9 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     {
         PhaseClock clock{stats.phase_ns[6]};
         // (FEAT-SGT-094: a kept stage's pictures are quiet.)
-        DrawPrepareImages(std::span<const Native::ImageEntry* const>{b.sampled}.subspan(
-                          b.pixel.kept ? b.pixel.sampled : 0),
-                      b.stored); // PERF-SGT-467
+        const size_t kept = b.pixel.kept ? b.pixel.sampled : 0;
+        DrawPrepareImages(std::span<const Native::ImageEntry* const>{b.sampled}.subspan(kept), b.stored, // PERF-SGT-467
+                          std::max(b.quiet, kept) - kept);                                               // PERF-SGT-578
     }
     if (g_gt7_title_frame != frame && Gt7WideMenusNow() && targets.colors[0] &&
         IsDisplayAddress(targets.colors[0]->info.guest_address)) { // FEAT-GT7-204 (F04): the title's logo
@@ -4386,10 +4408,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     targets.state.smooth = PrepareSmoothMirror(targets, *pipeline); // FEAT-SGT-511
     // GFX-GT7-428: the glass of a car's mirror shows a picture 1024 texels wide: at the edge of the view, one shader
     // run for 4x4 pixels turned that into blocks. A few draws a frame: full detail. SHADGT_VR_MIRROR_FULL=0: as before.
-    static const bool mirror_full = [] {
+    READ_ONCE(bool, mirror_full_once);
+    const bool mirror_full = mirror_full_once([] {
         const char* env = std::getenv("SHADGT_VR_MIRROR_FULL");
         return !(env && env[0] == '0');
-    }();
+    });
     // FIX-GT7-745: and a step over the whole screen, which may come with the depth attached for its stencil test: the fog
     // (ps 0xfe46fd51) at Deep Forest, Daytona and others. It reads the finished picture and writes it anew, so 2x2 pixels for
     // one shader run made blocks of all the left eye showed, its outlines too. SHADGT_VR_STEPS_FULL=0: as before.
@@ -4494,7 +4517,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // without the feedback-loop extensions (AMD's Windows driver) each of them copied the whole
     // 1920x1080 depth-stencil target first. SHADGT_STENCIL_KEEP_READ_ONLY=0: every stencil
     // test counts as a write, as before.
-    static constinit Common::ReadOnce<bool> stencil_keep_read_only_once;
+    READ_ONCE(bool, stencil_keep_read_only_once);
     const bool stencil_keep_read_only = stencil_keep_read_only_once([] {
         const char* env = std::getenv("SHADGT_STENCIL_KEEP_READ_ONLY");
         return !(env && env[0] == '0');
@@ -4668,7 +4691,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // full barrier and copy pictures in GENERAL, and sample positions need a command of their
     // own: then the two stay apart.
     // SHADGT_NATIVE_SKIP_REPEAT_BARRIERS=0 keeps them apart.
-    static constinit Common::ReadOnce<bool> merge_feedback_once;
+    READ_ONCE(bool, merge_feedback_once);
     const bool merge_feedback = merge_feedback_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_SKIP_REPEAT_BARRIERS");
         return !(env && env[0] == '0');
@@ -4753,10 +4776,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // PERF-GT7-426: draws in a row that sample the depth attached for reading only (GT7's decals on the road, 34 a
     // frame in Tokyo with the pack) stay in one pass: none writes what the next one reads. Each had a pass of its
     // own behind a full barrier, twice with the sharp view. SHADGT_DEPTH_READ_RUNS=0: as before.
-    static const bool depth_read_runs = [] {
+    READ_ONCE(bool, depth_read_runs_once);
+    const bool depth_read_runs = depth_read_runs_once([] {
         const char* env = std::getenv("SHADGT_DEPTH_READ_RUNS");
         return env ? env[0] != '0' : Common::IsGt7();
-    }();
+    });
     const bool only_reads_depth = depth_read_runs && RytyVr::DepthReadRuns() && depth_feedback.read_only &&
                                   feedback.size() == 1 && feedback[0] == targets.depth && !s.hud && !in_async;
     bool same_run = false;
@@ -4853,7 +4877,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // NAT-140: a full barrier only when the draw reads what was written since the last
         // one, or draws into what was read since; a pass that draws into pictures earlier
         // passes drew waits for their attachment writes only; other passes don't wait.
-        static constinit Common::ReadOnce<bool> pass_barriers_once;
+        READ_ONCE(bool, pass_barriers_once);
         const bool pass_barriers = pass_barriers_once([] {
             const char* env = std::getenv("SHADGT_NATIVE_PASS_BARRIERS");
             return !(env && env[0] == '0');
@@ -4861,7 +4885,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         bool pass_change =
             !s.rendering || !(s.render == (hud_black_state ? *hud_black_state : targets.state));
         // FIX-183 (diagnosis, SHADGT_NATIVE_DRAW_BARRIER=1): a full barrier before every draw.
-        static constinit Common::ReadOnce<bool> draw_barrier_once;
+        READ_ONCE(bool, draw_barrier_once);
         const bool draw_barrier = draw_barrier_once([] {
             const char* env = std::getenv("SHADGT_NATIVE_DRAW_BARRIER");
             return env && env[0] == '1';
@@ -4881,6 +4905,13 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
             return uses.Contains(targets.depth, s.hud);
         };
+        // PERF-SGT-578: NotePicturesRead keeps the pass's targets only. (One that is none of them, which no draw of a shared pass has, counts as read.)
+        const auto targets_read = [&] {
+            if (targets_in(s.read)) return true;
+            if (!Ctx().section || section_part.inside || s.hud) return false;
+            const auto other = [&](const Native::ImageEntry* entry) { return entry && !section_part.MayBeTarget(entry); };
+            return std::ranges::any_of(targets.colors, other) || other(targets.depth);
+        };
         // NAT-161: an indirect draw reads its arguments (and count) at the draw-indirect stage.
         // Buffers written since the last global barrier (by the dispatch that wrote them) get
         // one now, whose second scope (all commands, all memory reads) takes in indirect command
@@ -4893,14 +4924,14 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             g_barrier_draw_vs = vs_stage ? vs_stage->pgm_hash : 0;
             g_barrier_draw_rule = NeedsBarrierFor(b)                    ? 1
                                   : reads_arguments                     ? 2
-                                  : (pass_change && targets_in(s.read)) ? 3
+                                  : (pass_change && targets_read()) ? 3
                                                                         : 0;
         }
 #endif
         // DIAG-GTS-454 (diagnosis, unsafe, SHADGT_DIAG_NO_DRAW_BARRIERS=1): no full barrier for a
         // draw that only reads what was written since the last one, to measure what those cost
         // the GPU (GT Sport's garage: ~45,000 in 10 s). Can draw wrong.
-        static constinit Common::ReadOnce<bool> no_draw_barriers_once;
+        READ_ONCE(bool, no_draw_barriers_once);
         const bool no_draw_barriers = no_draw_barriers_once([] {
             const char* env = std::getenv("SHADGT_DIAG_NO_DRAW_BARRIERS");
             return env && env[0] == '1';
@@ -4912,7 +4943,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                  depth_feedback.read_only || depth_snapshot || covered || targets.level || FindParallelRuntime(this);
             // (What it draws into was read since the last barrier: never so in a pass that is open. If it is, the barrier below.)
             fold = !s.rendering                                                   ? PassFold::Fit::NoPass
-                   : reads_written || reads_arguments || targets_in(s.read)       ? PassFold::Fit::Reads
+                   : reads_written || reads_arguments || targets_read()           ? PassFold::Fit::Reads
                    : special                                                      ? PassFold::Fit::Special
                                                                                   : PassFold::Fit(FoldOf(targets, *pipeline, b));
 #ifdef RYGT_VR_DEV
@@ -4932,7 +4963,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             if (pass_change || reads_written || reads_arguments) {
                 GlobalBarrier();
             }
-        } else if (reads_written || reads_arguments || (pass_change && targets_in(s.read))) {
+        } else if (reads_written || reads_arguments || (pass_change && targets_read())) {
             GlobalBarrier();
         } else if (pass_change && targets_in(s.attach_dirty)) {
             PassBarrier();
@@ -4986,7 +5017,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // read of the sleeping flag on a line the command thread spins on. GT7's paused Tokyo
     // cockpit replay: 56% fewer publications, the encode phase 8-9% shorter. Anything that waits
     // for the command thread publishes first. SHADGT_DRAW_PUBLISH_ONCE=0: one by one, as before.
-    static constinit Common::ReadOnce<bool> publish_once_once;
+    READ_ONCE(bool, publish_once_once);
     const bool publish_once = publish_once_once([] {
         const char* env = std::getenv("SHADGT_DRAW_PUBLISH_ONCE");
         return !(env && env[0] == '0');
@@ -5525,7 +5556,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                 if(TimedProofInvoke(parallel->proof_phases[8],phase_sample,fast_clip))continue;
                             }
                             const auto absent_slot=[&](const Shader::Info& stage,std::size_t local,std::span<const std::byte> bytes) -> bool {
-                                static constinit Common::ReadOnce<bool> enabled_once;
+                                READ_ONCE(bool, enabled_once);
                                 const bool enabled = enabled_once([] {const char* p=std::getenv("SHADGT_PARALLEL_ABSENT_GUEST");return p && p[0]=='1' && !p[1];});
                                 if(!enabled || write.descriptorType!=vk::DescriptorType::eStorageBuffer || local>=stage.buffers.size() ||
                                    stage.buffers.size()>(SIZE_MAX-16)/16 || bytes.size()!=16+stage.buffers.size()*16)return false;
@@ -6095,7 +6126,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // does a renderer going; both maps' sizes are checked too. buffer_generation is not used: it
     // also moves for dirty pages, and the set would then be made again for nearly every draw. The
     // chunks are the list's own and few: still walked.
-    static constinit Common::ReadOnce<bool> owned_memo_on_once;
+    READ_ONCE(bool, owned_memo_on_once);
     const bool owned_memo_on = owned_memo_on_once([] {
         const char* env = std::getenv("SHADGT_LDS_OWNED_MEMO");
         return !(env && env[0] == '0');
@@ -6405,7 +6436,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         }
 #endif
-        if (check_repeat) repeat_state = !s.dynamic.Pending(); // FEAT-SGT-095
+        if (check_repeat) repeat_state = !s.dynamic.Pending() || repeat_other_state; // FEAT-SGT-095
         hud_view_state(); // DLSS-GT7-001
         if (scale_composition) {
             auto viewports = s.dynamic.viewports;
@@ -7651,7 +7682,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         }();
         const bool plain =
             versions && versions->Known() && s.list && s.rendering && s.kept_pass.registers != 0 &&
-            s.kept_pass.pass == s.pass_serial && s.kept_pass.list == s.serial && !clears && !indirect &&
+            s.kept_pass.pass == s.pass_serial && s.kept_pass.list == s.serial && !clears && (!indirect || Native::RepeatDrawsOfAnyState()) &&
             !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag && !retained_draw &&
             !hud_black_state && !hud_white_state && !hud_batched && !hud_layer && !raw_scene_state &&
             !kept_result_state && !jitter_shift && feedback.empty() && !depth_snapshot &&
@@ -7669,7 +7700,9 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                .registers = versions->at,
                                .commands = s.list,
                                .list = s.serial,
-                               .pass = s.pass_serial};
+                               .pass = s.pass_serial,
+                               .any_state = far_shadow == 1 && targets.state.smooth == 0 && targets.state.full_detail == 0 &&
+                                            !(targets.depth && targets.depth->image->Desc().samples > 1)};
         }
         if (check_repeat) {
             Native::MemoCount(Native::MemoRepeatChecked);
@@ -7796,7 +7829,9 @@ std::optional<NativeRenderer::IndirectBuffers> NativeRenderer::ResolveIndirect(
     }
     // The arguments where the GPU has them: in their region when shaders wrote them (NAT-114;
     // GT7's come from compute shader 850c97f9), else guest memory read in place.
-    const auto args = GuestBuffer(indirect.address, size, false);
+    bool listed = false;
+    auto args = QuickRange(indirect.address, size, listed, false); // PERF-SGT-581
+    if (!args) args = GuestBuffer(indirect.address, size, false);
     if (!args || args->second % 4 != 0) {
         static const bool logged = [&] {
             LOG_WARNING(Render_Vulkan,

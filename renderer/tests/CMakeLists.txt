@@ -689,6 +689,12 @@ target_include_directories(shadgt_gt7_race_clock_test PRIVATE ${CMAKE_SOURCE_DIR
 target_compile_features(shadgt_gt7_race_clock_test PRIVATE cxx_std_23)
 target_link_libraries(shadgt_gt7_race_clock_test PRIVATE GTest::gtest_main)
 gtest_discover_tests(shadgt_gt7_race_clock_test)
+
+add_executable(shadgt_vr_color_test test_vr_color.cpp)
+target_include_directories(shadgt_vr_color_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_vr_color_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_vr_color_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_vr_color_test)
 # PERF-SGT-501: GT7 hears of a frame's end before the card is done with it.
 add_executable(shadgt_gt7_late_frames_test test_gt7_late_frames.cpp)
 target_include_directories(shadgt_gt7_late_frames_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
@@ -770,6 +776,12 @@ target_include_directories(shadgt_unique_function_test PRIVATE ${CMAKE_SOURCE_DI
 target_compile_features(shadgt_unique_function_test PRIVATE cxx_std_23)
 target_link_libraries(shadgt_unique_function_test PRIVATE GTest::gtest_main Threads::Threads)
 gtest_discover_tests(shadgt_unique_function_test)
+
+add_executable(shadgt_plain_list_test test_plain_list.cpp)
+target_include_directories(shadgt_plain_list_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_plain_list_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_plain_list_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_plain_list_test)
 
 add_executable(shadps4_recycling_pool_test test_recycling_pool.cpp)
 add_executable(shadps4_layer_hash_test test_layer_hash.cpp)
@@ -953,6 +965,7 @@ set(GCN_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/ir_passes.h
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/constant_propagation_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/dead_code_elimination_pass.cpp
+    ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/gpu_interpolation_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/shader_info_collection_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/resource_discover_pass.cpp
     ${CMAKE_SOURCE_DIR}/src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
@@ -1009,6 +1022,10 @@ set(GCN_TEST_SOURCES
     test_bindless_reads.cpp
     test_shader_guards.cpp
     test_wide_constants.cpp
+    test_joined_pixel_math.cpp
+    test_gpu_interpolation.cpp
+    test_older_nvidia.cpp
+    test_order_check_slots.cpp
     test_srt_walker_registry.cpp
     test_seen_plan.cpp
     test_descriptor_guards.cpp
@@ -1022,6 +1039,9 @@ add_executable(shadps4_gcn_test ${GCN_TEST_SOURCES})
 add_test(NAME bindless_reads_switched COMMAND shadps4_gcn_test --gtest_filter=BindlessReads.*)
 set_tests_properties(bindless_reads_switched PROPERTIES ENVIRONMENT
     "SHADGT_BINDLESS=1;SHADGT_JOINED_MAD=1")
+add_test(NAME joined_pixel_math_switched COMMAND shadps4_gcn_test --gtest_filter=JoinedPixelMath.*)
+set_tests_properties(joined_pixel_math_switched PROPERTIES ENVIRONMENT
+    "SHADGT_RELAXED_FLOAT=0;SHADGT_JOINED_PIXEL_MATH=1") # PERF-SGT-548
 
 foreach(t ${TEST_TARGETS})
     target_include_directories(${t} PRIVATE

@@ -102,6 +102,13 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         cuts.clear();
         used = 0;
     };
+    // One whose bytes are not read, of several samples or too large. A recording's second pass has no sink, only `whole`, which cannot do
+    // without the bytes: it leaves the picture out.
+    u32 left_out = 0;
+    const auto without_bytes = [&](const RytyReplay::Picture& picture) {
+        if (sink) sink(context, &picture, nullptr);
+        ++left_out;
+    };
     for (const auto& [entry, newest] : found) {
         const auto& desc = entry->image->Desc();
         const auto format = static_cast<vk::Format>(desc.format);
@@ -112,7 +119,7 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         }
         if (desc.samples > 1) {
             picture.width = desc.width, picture.height = desc.height;
-            sink(context, &picture, nullptr);
+            without_bytes(picture);
             continue;
         }
         struct Aspect {
@@ -143,7 +150,7 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
                 if (small && one * count > 64_KB && !RytyReplay::IsDisplay(picture)) continue;
                 if (one > Room) {
                     picture.bytes = 0;
-                    sink(context, &picture, nullptr);
+                    without_bytes(picture);
                     continue;
                 }
                 const u32 step = u32(std::min<u64>(count, Room / one));
@@ -159,6 +166,7 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         }
     }
     flush();
+    if (whole && left_out != 0) std::fprintf(stderr, "[replay] %u pictures are not in the recording: of several samples, or too large\n", left_out);
     return 0;
 }
 

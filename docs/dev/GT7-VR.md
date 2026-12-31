@@ -68,8 +68,9 @@ The second eye's interface surface is gone too: the interface's drawing context 
 
 ## The headset (FEAT-GT7-300)
 
-`renderer/ryty_gpu/ryty_vr.cpp`, off unless `SHADGT_VR=1`, built only with
-`-DRYGT_OPENXR_SDK=<OpenXR-SDK source>` (release 1.1.65 used). How it works:
+`renderer/ryty_gpu/ryty_vr.cpp`, off unless `SHADGT_VR=1`, built with the OpenXR SDK in
+`renderer/externals/openxr-sdk` (release 1.1.65; `-DRYGT_OPENXR_SDK=<folder>` takes another one,
+an empty value builds without VR). How it works:
 
 - **Pose**: the getter `0x3456bf0` is hooked and answers OpenXR's head and eye poses; the hook also
   writes the field of view tangents (`0x640c1b0`, `0x640c1c0`) and their half height (`0x640c1d0`),
@@ -118,7 +119,8 @@ pictures. `SHADGT_GPU_MARKERS=1` named its extra draw as the unfinished work. It
   written at each flip from `XR_EXT_eye_gaze_interaction`: full detail within 12 degrees of the gaze, 2x2 to
   25, 4x4 beyond; 20 and 35 around the middle when the eyes are not tracked. Only for passes that draw both
   eyes at full size with depth: without depth they put the picture together, and coarse there made every
-  edge blocky for no gain. `SHADGT_VR_FOVEATION=0` turns it off. Test words: `look` (gaze 30 degrees right),
+  edge blocky for no gain. Off unless `SHADGT_VR_RATES=2` or `4` (GFX-GT7-747), and since FIX-GT7-1284 the pipelines do not ask for it
+  either then: with the flag and without rates the race was black on a Radeon RX 7900 XTX. `SHADGT_VR_FOVEATION=0`: never. Test words: `look` (gaze 30 degrees right),
   `norates`, `allrates`.
 
 Northern Isle, RTX 5090, standing car, pictures a second from the game:
@@ -182,6 +184,8 @@ now set it: `xor eax, eax` at `0x36dbed0` and `0x3709e6e` became `mov al, 1`. `0
 that is for is not known, and it was left alone.
 
 ## The sharp view (`SHADGT_VR_FOCUS=1`)
+
+The launcher's Graphics > VR headset > Foveated rendering.
 
 `ryty_vr_focus.cpp`. A part of each eye's picture, 2048 pixels for 42 degrees, the density the headset asks
 for, is drawn a second time. The headset gets both as one layer of four views (`XR_VARJO_quad_views`), and the
@@ -1503,7 +1507,8 @@ Also found:
 
 - FIX-GT7-1259 (`SHADGT_VR_COMPILE_AHEAD=0`: off): a car whose paint pipeline is not built yet is drawn without it and looks black (word `skippair` leaves chosen programs out in turn: the same Porsche blinks black). In play
   two are built at once; now as many as in a menu until the driver sits in the car, then two, or four while something seen is missing. Never-seen opponents at Daytona, draws left out a second in the first three seconds of
-  driving: 5,950, 6,625, 4,998 before, 1,480, 162, 112 after.
+  driving: 5,950, 6,625, 4,998 before, 1,480, 162, 112 after. On a monitor, in both games (not measured): two, or four while
+  something seen is missing, but no more than in a menu on a processor with few threads; before the countdown nothing is held back there.
 - PERF-GT7-917 (`SHADGT_MIRROR_SLOTS=1`: off): in the view before a race a new course's meshes are read from the PC's memory (10 to 70 us a draw on the card, 1 to 5 in the race), 10 pictures a second for some 9 s. Their copies
 - The flat pictures before a start come at exactly half the refresh rate (30, then 45): the game counts two refreshes a picture there (FIX-GT7-901). Letting them overlap like the stereo ones (PERF-GT7-937, build 1019, taken out again) changed nothing at rainy SUGO. The four seconds before, 2 to 25 pictures a second, are the course's loading: 160,000 jobs a second for a dozen pictures.
   were prepared one at a time, with a budget per picture, so slow pictures copied little. `AsyncMirrorPool`: eight at once, and a slow picture has the budget of those it stands for (twice at the most while driving).
@@ -1516,7 +1521,7 @@ Also found:
 - PERF-GT7-925 (`SHADGT_STAGE_PREFETCH=0`: off, letter `=`): with them there, the recorder asks for the next draw's stages through their pointers: 1633 -> 1585 ns, -2.8 % (+-1.7), pictures +3.2 % (+-1.3).
 - At SUGO: 921 1833 -> 1783 ns, -2.7 % (+-1.2); 925 no difference (+0.35 % +-1.2). Build 992 (all numbers of 920 to 925) read the values of queued labels from an object already gone: FIX-GT7-926, from 993 on.
 - PERF-GT7-922 (no look at each sampled picture in a frame without a skipped draw), 923 (the job queue as a vector: MSVC's deque has two jobs a block), 924 (`pending_labels.h`: a waited label is looked up, not searched): not measured alone.
-- The grip feel of the wheel's force (FEAT-GT7-1102, `FfbFeel`, 50; 0: off) is in `ryty_wheel_feel.h`: worked out from the car's motion, with and without a headset. In menus and pauses the game's spring to the middle is left out, since it made a strong wheel swing (FIX-GT7-1107). Both, and the sliders' effect in a running race, need the game to be given a Fanatec wheel (`Present`).
+- The grip feel of the wheel's force (FEAT-GT7-1102, `FfbFeel`, off by default) is in `ryty_wheel_feel.h`: worked out from the car's motion, with and without a headset. In menus and pauses the game's spring to the middle is left out, since it made a strong wheel swing (FIX-GT7-1107; `FfbMenuSpring = 1` keeps it). Both, and the sliders' effect in a running race, need the game to be given a Fanatec wheel (`Present`).
 
 ### Made-up pictures for refreshes without one (PERF-GT7-930, `SHADGT_VR_FILL=1`, letter `t`, 2026-12-25)
 
@@ -1727,6 +1732,11 @@ Displays that are turned outwards are drawn as if they were not, with wider view
 Test another headset with the stand-in: `FAKEHMD_SIZE`, `FAKEHMD_FOV`, `FAKEHMD_CANT`, `FAKEHMD_TWO`.
 `SHADGT_VR_FOCUS_OUTLINE=1` (FEAT-GT7-1233, a switch there too) draws a green line around the sharp view: `vr_focus.comp`, a specialization constant, so it costs nothing while it is off. The view fades out over the 12 % next to the line, it is fully sharp only further in.
 
+FEAT-GT7-1283 (`SHADGT_VR_COLOR=1`, off by default): color correction in the headset, six sliders in the same section of the launcher. `vr_color.glsl` runs at the end
+of the eyes' post pass (`vr_aa.comp`, `vr_focus.comp`) and in the menus' panel; made-up pictures are made from corrected ones, and what lies under the display's panels, which comes from the game's own picture, is corrected in `vr_fill_keep.comp`. The monitor keeps the game's colors. It works on
+the picture's encoded values: gains (brightness, temperature, tint), contrast around 0.5, saturation, gamma. While the game runs the launcher writes each change to
+`user/vr-color.txt`, which the game looks at five times a second. Asked for at the start only, because the post pass and its images are chosen then.
+
 ## Made-up pictures between two real ones (PERF-GT7-1170, `SHADGT_VR_FILL=2`, letter `G`, 26 December)
 
 Method 1 (930) guesses ahead from the last picture. Often the next one is finished by then and only waits for its refresh. Method 2 then makes the step between from both;
@@ -1889,6 +1899,7 @@ On a wet road the game draws the scene once more, upside down (1024x512, both ey
 `hidden_draws.h` remembers draws by what they draw (pipeline, indices, counts) and asks with occlusion queries in every fourth picture; after two looks without a pixel they are left out in between.
 
 - Recorder's time for this view (build 1221, rainy Suzuka, whole races, off / on): 0.76 / 0.52 ms at the spot, 0.52 / 0.39 ms on the straight. In all jobs together (some 8.2 ms) and in pictures a second that is within the noise of two races.
+- Only between a race's countdown and its finish: a replay's cuts and photos would show what is late.
 - What comes back into view is late by up to about 6 pictures: 0.5 to 0.8 a picture, 4 to 8 pixels each on average, 1166 of a million at most.
 - The left out draws' jobs stay: their registers are needed by the next draw. That is why it saves less than half of what was reckoned (0.55 ms).
 - Not for the main view: late there is seen. Tried on 27 December and dropped: GT7 tests boxes against its own small depth picture of the same picture. With the course's large fixed surfaces added to it, 1 % fewer draws (PERF-GT7-1225); the last finished real depth is always four pictures old when GT7 asks, and moved to the new camera with a safe margin it saves 0.06 ms (PERF-GT7-1229).
@@ -1905,3 +1916,13 @@ With a focus area of 125 % the processor sets the pace in rain, not the card: th
 - **PERF-GT7-1244** (`SHADGT_VR_LIST_PREFETCH`: on, letter `^`): with bindless the recorder asks early for a draw's buffer lists. -2.5 (+-0.3) and -0.9 % (+-0.7) a job, +0.7 and +1.4 % pictures. `SHADGT_FILL_LOCK_SPIN_US` (50, 0: off, letter `,`): it tries again for the watches' lock for that long before it sleeps. -1.4 (+-0.4) and -1.0 % (+-0.5) a job, +0.7 and +0.4 % pictures (measured again with 1246: letter `5` was taken).
 - Seven tracks on the XR-4 with 1244, 20 cars, pictures/s and ms of card / recorder: SUGO in rain 83.8 (8.5 / 11.0), Daytona 83.9 (8.1 / 11.7), Spa 86.7 (8.0 / 10.4), Nürburgring 88.9 (8.7 / 10.0), Le Mans at night 90.7, Monza 91.0, Tokyo 91.1. Where 90 is missed it is the recorder, never the card.
 - Tried without a gain: the walkers' code asked for ahead (1237), a draw's picture records asked for in four steps (1245, reverted), a new usage profile (1242, kept), two recorders on top (+0.2 ms a picture).
+
+## Hiding the driver and the steering wheel (FEAT-GT7-1290)
+
+`SHADGT_GT7_HIDE_DRIVER=1` and `SHADGT_GT7_HIDE_WHEEL=1`, both off by default, GT7 1.73 only, on a monitor and in a headset; in the
+launcher "Hide driver" and "Hide steering wheel" under Graphics > Cockpit (FEAT-GT7-1291). The code and what the game does are in
+`ryty_vr_cockpit.h`. Only the player's car: the game's objects tell its number. Without either switch nothing in the game is changed.
+The driver is hidden in every view of that car, not only from the seat.
+
+Seen in one race (Suzuka, 12 cars, one car): both gone in both eyes, the others keep theirs. Frame rate at the 90 limit with and without.
+Not tested: other cars, mirrors, shadows, replays, online.

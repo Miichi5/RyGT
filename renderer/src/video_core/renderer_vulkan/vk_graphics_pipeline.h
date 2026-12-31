@@ -269,6 +269,7 @@ private:
     /// shared between pipelines whose sets for its stages are identically defined.
     std::array<u64, Shader::Backend::MaxDescriptorSets> set_layout_hashes{};
     mutable RytyVr::GlassSet glass; ///< GFX-GT7-452
+    mutable std::atomic<u8> ordinary_draws{};
     bool joins_eyes = false; ///< PERF-GT7-714
     bool sharp_step = false; ///< PERF-GT7-871
     bool sharp_table = false; ///< FIX-GT7-995
@@ -309,6 +310,11 @@ public:
             if (stages[i] && stages[i]->eye_words != eye_words[i]) const_cast<Shader::Info*>(stages[i])->eye_words = eye_words[i];
         }
         if (smoothing != 0) const_cast<Shader::Info*>(stages[u32(Shader::SwStage::Fragment)])->own_smoothing = OwnSmoothing();
+    }
+
+    /// PERF-SGT-579: whether its draws may go the short way in a shared pass (0 not asked yet, 1 yes, 2 no).
+    std::atomic<u8>& OrdinaryDraws() const noexcept {
+        return ordinary_draws;
     }
 
     /// PERF-GT7-921: the lines of the object that a draw recorded in full reads, a bit each: about ten, all cold when another pipeline

@@ -220,7 +220,7 @@ inline bool SetupKeptByDefault() {
 /// SHADGT_SEEN_AB: by phase).
 inline std::atomic<bool> g_state_versions{true};
 inline bool StateVersionsOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_STATE_VERSIONS");
         return v && *v ? v[0] != '0' : SetupKeptByDefault();
@@ -231,7 +231,7 @@ inline bool StateVersionsOn() {
 /// (SHADGT_KEEP_PASS=0: looks at them again, as before; SHADGT_SETUP_AB: by phase).
 inline std::atomic<bool> g_keep_pass{true};
 inline bool KeepPassOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_KEEP_PASS");
         return v && *v ? v[0] != '0' : SetupKeptByDefault();

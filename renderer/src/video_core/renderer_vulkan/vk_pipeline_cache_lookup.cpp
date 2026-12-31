@@ -1,6 +1,5 @@
 // REFACTOR-SGT-308: PipelineCache's graphics and compute pipeline lookup, moved from vk_pipeline_cache.cpp.
 #include "video_core/renderer_vulkan/vk_pipeline_cache_internal.h"
-#include "video_core/amdgpu/slow_turns.h"
 
 namespace Vulkan {
 
@@ -1132,11 +1131,7 @@ const ComputePipeline* PipelineCache::ComputePipelineAhead() {
         }
     } told{*this};
 #endif
-#ifdef RYGT_SLOW_TURNS
-    const bool remembers = mode == 1 && !AmdGpu::SlowTurns::JobsAsBefore(); // DIAG-SGT-531
-#else
     const bool remembers = mode == 1;
-#endif
     if (remembers) {
         if (auto* const entry = JobShaderAsBefore()) {
             auto& found = entry->found;

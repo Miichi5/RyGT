@@ -101,11 +101,19 @@ public:
         const float there = time - read < 0.25 ? 1.0f : 0.0f;
         reading += std::clamp(there - reading, -dt / 0.15f, dt / 0.3f);
         gain += (settings.gain - gain) * Share(dt, 0.2f); // the slider may move during a race
-        return std::clamp((road * reading + damping * alive) * gain, -1.0f, 1.0f);
+        // FfbGain below 100 % lowers the damping; above it does not raise it, so FfbGain 200 does not double the damping.
+        const float dampGain = std::clamp(gain, -1.0f, 1.0f);
+        return std::clamp(road * reading * gain + damping * alive * dampGain, -1.0f, 1.0f);
     }
 
     /// From nothing up to the full force in 0.3 s (FIX-GT7-790: after the wheel was gone).
     void FadeIn() { alive = reading = 0.0f; }
+
+    /// 0..1: the share of the force that is left, 0 once the game no longer reads the wheel.
+    float Reading() const { return reading; }
+
+    /// The gain in use: moves to a new FfbGain over 0.2 s (FEAT-GT7-1102: the sliders work during a race).
+    float Gain() const { return gain; }
 
     /// Forgets everything but the settings.
     void Restart() {

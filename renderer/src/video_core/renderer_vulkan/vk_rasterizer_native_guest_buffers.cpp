@@ -11,10 +11,11 @@ bool RytyGtsMenuSnapshotsAllowed();
 /// PERF-GT7-052 (SHADGT_POLL_FRAME_TEXTURES=0: watched as before): a texture of 256 KB or less in a
 /// listed in-place range (GT7's per-frame memory) is checked each frame, not write-watched.
 bool NativeRenderer::PolledFrameTexture(VAddr address, u64 size) {
-    static const bool enabled = [] {
+    READ_ONCE(bool, enabled_once);
+    const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_POLL_FRAME_TEXTURES");
         return !(env && env[0] == '0');
-    }();
+    });
     if (!enabled || size > 256_KB) {
         return false;
     }
@@ -31,10 +32,11 @@ constexpr u64 MaxRegionWriteback = 4_MB;
 
 /// FIX-GT7-927 (SHADGT_PERFRAME_LOOK_AGAIN=0: as before)
 static bool PerFrameLooksAgain() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_PERFRAME_LOOK_AGAIN");
         return !(env && env[0] == '0');
-    }();
+    });
     return on;
 }
 
@@ -207,14 +209,15 @@ bool NativeRenderer::WritebackRaceDiag() {
 }
 
 u64 NativeRenderer::SnapshotBelow() {
-    static const u64 below = [] {
+    READ_ONCE(u32, below_once);
+    const u64 below = below_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_SNAPSHOT_BELOW");
         // FIX-SGT-161: 64 KiB, was 1 MiB. GT Sport's car menus bind read-only buffers of
         // 0.2-0.6 MiB (the car's data) hundreds of times a frame; each bind was copied again:
         // 217-255 MB a frame over PCIe (~3 GB/s) and the CPU copying it, menus at ~35 fps.
         // Above 64 KiB they use their video-memory mirror: 29 MB copied, 60 fps, no glitches.
-        return env && *env ? std::strtoull(env, nullptr, 0) : u64{64_KB};
-    }();
+        return env && *env ? std::min<u64>(std::strtoull(env, nullptr, 0), ~u32{0}) : u64{64_KB};
+    });
     // Race/replay buffers can depend on GPU writes not visible to a CPU snapshot.
     // The native session guard also covers attract replays using cached menu scripts.
     return RytyGtsMenuSnapshotsAllowed() ? below : 0;
@@ -228,10 +231,11 @@ u64 NativeRenderer::SnapshotBelow() {
 namespace {
 thread_local bool g_inplace_diag_snapshot = false;
 bool InPlaceDiagOn() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_DIAG_INPLACE_BYTES");
         return env && env[0] == '1';
-    }();
+    });
     return on;
 }
 } // namespace
@@ -488,10 +492,11 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBuffer(VAddr addr
     // PERF-GT7-047 (Will Scarlett): unrelated region/mirror changes do not
     // invalidate owned-range memos. In-place reads still take the full lookup.
     if (memo.Matches(address, size, flags) && memo.generation != buffer_generation) {
-        static const bool revalidate = [] {
+        READ_ONCE(bool, revalidate_once);
+        const bool revalidate = revalidate_once([] {
             const char* env = std::getenv("SHADGT_NATIVE_BUFFER_REVALIDATE");
             return !(env && env[0] == '0');
-        }();
+        });
         const std::pair<VAddr, VAddr> range{address, address + size};
         // FIX-GTS-520: never for a range in the listed in-place ranges or GT7's per-frame memory.
         // There the same addresses are bound in place for some work and through a region for
@@ -608,10 +613,11 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBuffer(VAddr addr
 // Release ThinLTO+PGO under nsys, chase cam, 2 s A/B: the recorder 14.58 -> 13.49 ms a frame
 // (-7.5%), GuestBuffer's share of it 17.8% -> 10.8%, memo hits 44-65% -> 92-95%.
 bool NativeRenderer::BufferOrderOn() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_BUFFER_ORDER");
         return !(env && env[0] == '0');
-    }();
+    });
     return on;
 }
 
@@ -695,7 +701,7 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBufferLookup(VAdd
     // longer updated. Scenery, the ground or the shadows went missing for single frames, every few
     // frames, until a restart (DIAG-SGT-003). GT7's moving per-frame memory keeps FIX-GT7-122's
     // handling; GT Sport lists no ranges.
-    static constinit Common::ReadOnce<bool> listed_only_once;
+    READ_ONCE(bool, listed_only_once);
     const bool listed_only = listed_only_once([] {
         const char* env = std::getenv("SHADGT_LISTED_IN_PLACE");
         return !(env && env[0] == '0');

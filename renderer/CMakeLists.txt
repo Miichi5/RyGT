@@ -87,9 +87,9 @@ else()
 endif()
 
 if (ARCHITECTURE STREQUAL "x86_64")
+    # (PREFETCHW is in neither level, though every 64-bit Windows since 8.1 asks for it: PERF-GT7-920)
     # FEAT-SGT-536: AVX but not AVX2, BMI and FMA, which Sandy Bridge, Ivy Bridge and Bulldozer lack.
     # GT7 races ran as fast as with x86-64-v3 (RTX 4070 Laptop). RYGT_AVX2=ON builds for x86-64-v3.
-    # (PREFETCHW is in neither, though every 64-bit Windows since 8.1 asks for it: PERF-GT7-920)
     option(RYGT_AVX2 "Build for processors with AVX2 only (x86-64-v3)" OFF)
     if (RYGT_AVX2)
         add_compile_options(-march=x86-64-v3 -mprfchw)
@@ -1124,6 +1124,7 @@ set(SHADER_RECOMPILER src/shader_recompiler/profile.h
                       src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
                       src/shader_recompiler/ir/passes/srt_walk.cpp
                       src/shader_recompiler/ir/passes/srt_walk.h
+                      src/shader_recompiler/ir/passes/gpu_interpolation_pass.cpp
                       src/shader_recompiler/ir/passes/hull_shader_transform.cpp
                       src/shader_recompiler/ir/passes/inject_clip_distance_attributes.cpp
                       src/shader_recompiler/ir/passes/inverse_ballot_elimination_pass.cpp

@@ -41,7 +41,6 @@
 #include "common/read_capture.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/regs_delta.h"
-#include "video_core/amdgpu/list_count.h"
 #include "video_core/amdgpu/regs_versions.h"
 
 namespace Vulkan {
@@ -61,7 +60,7 @@ struct SectionSlot;
 /// PERF-SGT-516: what ended a section.
 enum class SectionCut : u32 {
     None, OtherJob, Dispatch, Command, Drain, Fault, SubmitEnd, NotPlain, Quads, Clear, WorldHud,
-    Targets, Display, SmoothMirror, SmallSamples, NoPipeline, Pipeline, Attachments, Full, Turn, Behind, Count
+    Targets, Display, SmoothMirror, NoPipeline, Pipeline, Attachments, Full, Turn, Behind, Count
 };
 
 struct Liverpool {
@@ -720,14 +719,13 @@ private:
     void RecordWithSections(Common::UniqueFunction<void>&& draw, bool compute, bool direct_draw, const IndirectSgprs* indirect);
     [[gnu::noinline]] void PushBehind(Common::UniqueFunction<void>&& work);
     [[gnu::noinline]] void DrainBehind();
-    [[gnu::noinline]] void UrgentJob() noexcept;
     [[gnu::noinline]] void PushCommand(Common::UniqueFunction<void>&& work);
     bool TooMuchBehind() const noexcept;
     [[gnu::noinline]] u64 JobsWithinReach() const noexcept;
     struct AloneWait;
     void WaitForMore(AloneWait& wait);
     /// `from`: the caller's caller, for the log (SHADGT_RECORDERS_LOG).
-    [[gnu::noinline]] void CutSection(const void* from = nullptr) noexcept; ///< a job of the graphics queue comes next (nothing for another queue's)
+    [[gnu::noinline]] void CutSection() noexcept; ///< a job of the graphics queue comes next (nothing for another queue's)
     /// At a WAIT_REG_MEM of the graphics queue: ends an open section, unless the wait is over already and the CPU has written
     /// nothing meanwhile that would be filed for the draws after it.
     [[gnu::noinline]] void CutAtWait(const PM4CmdWaitRegMem& wait) noexcept;
@@ -741,7 +739,6 @@ private:
     void StartSections();
     void StopSections() noexcept;
     void SectionFrame();
-    void NextTest(std::chrono::steady_clock::time_point now);
     std::array<u64, 10> WaitsOf(); ///< as ThreadLoads::Waits
     void NoteLook(u64 ticks) noexcept;
     u64 polled{};              ///< ticks of the command thread's looks that found nothing to decode
@@ -796,7 +793,6 @@ private:
     /// or a mark from when they came), no new number for the pipeline registers.
     void WriteRegs(u32 first, const u32* values, u32 count) {
         u32* const to = &regs.reg_array[first];
-        LIST_COUNT(Wrote(first, count)); // DIAG-SGT-522
         if ((seen_regs.lean & LeanMarks) != 0) {
             u32 other = 0;
             for (u32 i = 0; i < count; ++i) other |= to[i] ^ values[i];

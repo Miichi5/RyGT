@@ -154,7 +154,7 @@ inline bool KnownAddress(VAddr address) {
 }
 
 inline bool Enabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         if (const char* env = std::getenv("SHADGT_UI_HIRES")) {
             return env[0] == '1';
