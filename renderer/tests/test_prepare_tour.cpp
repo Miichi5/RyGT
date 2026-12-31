@@ -117,4 +117,24 @@ TEST(PrepareTourEnd, StoppedShortTwiceIsLeft) {
     EXPECT_EQ(PrepareTour::HowItEnds(false, false, true), End::GiveUp);
 }
 
+// FIX-SGT-586: race-pause state transitions for GT7 shader preparation.
+TEST(PrepareTourRacePause, IdleDemoOnlyFromMenusWithoutRaceContext) {
+    // True idle demo: no race app, not held for a place's page, no newer race-app file.
+    EXPECT_TRUE(PrepareTour::IsIdleDemoRise(false, false, 100, 100));
+    EXPECT_TRUE(PrepareTour::IsIdleDemoRise(false, false, 90, 100));
+    // Active race app or newer marker is a real race.
+    EXPECT_FALSE(PrepareTour::IsIdleDemoRise(true, false, 100, 100));
+    EXPECT_FALSE(PrepareTour::IsIdleDemoRise(false, false, 101, 100));
+    // Pre-race load/menu >15s timeout while still held on a circuit's page: never an idle demo.
+    EXPECT_FALSE(PrepareTour::IsIdleDemoRise(false, true, 100, 100));
+}
+
+TEST(PrepareTourRacePause, PauseHoldsInRaceAndOnPlacePage) {
+    EXPECT_FALSE(PrepareTour::ShouldPauseTour(false, true, true));
+    EXPECT_FALSE(PrepareTour::ShouldPauseTour(true, false, false));
+    EXPECT_TRUE(PrepareTour::ShouldPauseTour(true, true, false));
+    EXPECT_TRUE(PrepareTour::ShouldPauseTour(true, false, true));
+    EXPECT_TRUE(PrepareTour::ShouldPauseTour(true, true, true));
+}
+
 } // namespace
