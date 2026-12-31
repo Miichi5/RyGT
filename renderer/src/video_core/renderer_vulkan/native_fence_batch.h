@@ -29,16 +29,47 @@ inline bool SubmitNativeFence(bool pipelined, bool flush, bool hold_flush, bool 
     return interval <= 0 || last_submit <= 0 || now < last_submit || now - last_submit >= interval;
 }
 
-// FIX-SGT-273's immediate held-label flush exists for slow GPUs (e.g. Radeon 610M
+// PERF-SGT-558: FIX-SGT-273's immediate held-label flush exists for slow GPUs (e.g. Radeon 610M
 // running 50-400 ms GPU-bound frames), where batching a held label delays it behind a whole GPU
 // frame and drops GT7 HUD text. On a fast GPU that is CPU-bound (slow flip intervals >50 ms, but
-// deferred fences still finish on the GPU in ~0.5-3 ms), flushing every held label turns into
+// submitted command buffers finish on the GPU in ~0.5-3 ms), flushing every held label turns into
 // ~150+ extra vkQueueSubmits per frame and can trap frame times above the 33 ms turn-off point.
-// Require both slow flip intervals and real GPU completion lag before enabling immediate flushes.
-inline bool HeldLabelShouldFlush(bool currently_on, double flip_avg_ms, double gpu_lag_ms) {
-    if (!std::isfinite(flip_avg_ms) || !std::isfinite(gpu_lag_ms)) return false;
-    const bool flip_slow = currently_on ? flip_avg_ms > 33.0 : flip_avg_ms > 50.0;
-    const bool gpu_slow = currently_on ? gpu_lag_ms > 8.0 : gpu_lag_ms > 15.0;
-    return flip_slow && gpu_slow;
-}
+//
+// Entry requires both slow flip intervals (>50 ms) and real submit-to-completion GPU lag (>15 ms,
+// or no recent completion sample for >2 s as a fail-safe). Once enabled, exit depends ONLY on flip
+// interval recovery (<=33 ms) after a minimum dwell time, never on GPU lag dropping while frames
+// remain slow: immediate flushing itself splits GPU work into smaller submits with lower per-submit
+// lag, so gating exit on GPU lag would oscillate back and forth on slow GPUs.
+struct HeldLabelLagGate {
+    static constexpr double FlipSlowEnterMs = 50.0;
+    static constexpr double FlipSlowExitMs = 33.0;
+    static constexpr double GpuLagEnterMs = 15.0;
+    static constexpr std::int64_t MinDwellNs = 4'000'000'000;
+    static constexpr std::int64_t LagStaleNs = 2'000'000'000;
+
+    bool active = false;
+    std::int64_t entered_ns = 0;
+
+    bool Update(double flip_avg_ms, double gpu_submit_lag_ms, bool has_recent_lag_sample,
+                std::int64_t now_ns) noexcept {
+        if (!std::isfinite(flip_avg_ms)) {
+            return active;
+        }
+        if (!active) {
+            const bool gpu_backlogged =
+                !has_recent_lag_sample ||
+                (std::isfinite(gpu_submit_lag_ms) && gpu_submit_lag_ms > GpuLagEnterMs);
+            if (flip_avg_ms > FlipSlowEnterMs && gpu_backlogged) {
+                active = true;
+                entered_ns = now_ns;
+            }
+            return active;
+        }
+        const bool dwell_met = now_ns < entered_ns || (now_ns - entered_ns) >= MinDwellNs;
+        if (flip_avg_ms <= FlipSlowExitMs && dwell_met) {
+            active = false;
+        }
+        return active;
+    }
+};
 } // namespace Vulkan

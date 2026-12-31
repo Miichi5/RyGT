@@ -419,8 +419,18 @@ inline int HeldLabelMode() {
 
 inline std::atomic<bool> g_held_slow_frames{false};
 
-// lightweight EWMA of deferred-fence completion latency (sampled 1 in 8 fences)
-// so FIX-SGT-273 distinguishes a genuinely GPU-backlogged card from a CPU-bound fast GPU.
+// PERF-SGT-558 (SHADGT_HELD_LABEL_LAG_GATE=0: off): gate FIX-SGT-273's immediate held-label flush
+// on true submit-to-completion GPU lag (measured from vkQueueSubmit to fence completion, sampled
+// 1 in 8 fences) so slow flips on a CPU-bound fast GPU do not trigger an immediate-flush storm,
+// while latching ON until frames recover <=33 ms so slow GPUs never oscillate.
+inline bool HeldLabelLagGateEnabled() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("SHADGT_HELD_LABEL_LAG_GATE");
+        return !(env && env[0] == '0');
+    }();
+    return enabled;
+}
+
 inline std::atomic<u64> g_held_gpu_lag_us{0};
 inline std::atomic<s64> g_held_gpu_lag_sample_ns{0};
 inline std::atomic<u64> g_held_lag_sample_seq{0};
@@ -441,10 +451,11 @@ inline void NoteHeldLabelFenceLatency(s64 elapsed_ns, s64 now_ns) noexcept {
     g_held_gpu_lag_sample_ns.store(now_ns, std::memory_order_relaxed);
 }
 
-inline double HeldLabelGpuLagMs(s64 now_ns) noexcept {
+inline std::optional<double> HeldLabelGpuLagMs(s64 now_ns) noexcept {
     const s64 sample_ns = g_held_gpu_lag_sample_ns.load(std::memory_order_relaxed);
-    if (sample_ns == 0 || now_ns < sample_ns || now_ns - sample_ns > 2'000'000'000) {
-        return 0.0;
+    if (sample_ns == 0 || now_ns < sample_ns ||
+        now_ns - sample_ns > HeldLabelLagGate::LagStaleNs) {
+        return std::nullopt;
     }
     return static_cast<double>(g_held_gpu_lag_us.load(std::memory_order_relaxed)) / 1000.0;
 }
