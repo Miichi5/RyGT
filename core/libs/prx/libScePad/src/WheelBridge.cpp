@@ -1,3 +1,4 @@
+#include "prx/libScePad/include/FanatecVibration.hpp"
 #include "prx/libScePad/include/PadState.hpp"
 
 #include <algorithm>
@@ -9,7 +10,9 @@
 #include <cstring>
 #include <mutex>
 #include <exception>
+#include <filesystem>
 #include <fstream>
+#include <utility>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -51,6 +54,10 @@ std::atomic<void (*)(float, bool)> forceListener{nullptr};
 std::atomic<void (*)(float)> steeringListener{nullptr};
 std::atomic<void (*)(const Pad::ForceWave&, bool)> waveListener{nullptr};
 std::atomic<void (*)(const float*, int, int, bool)> vibrationListener{nullptr};
+std::filesystem::path& WheelFile() { // the file Wheel() read
+    static std::filesystem::path path;
+    return path;
+}
 // FEAT-RT-177: the forces of GT7's own MOZA driver (MozaBridge.cpp): a constant force and the
 // spring, damper, inertia and friction conditions. They reach the wheel through WheelInput.
 std::mutex mozaForceMutex;
@@ -433,8 +440,36 @@ void KeepT300ForceFeedbackAlive() {
     if (wheelOpened.load() && t300Device >= 0) t300LastActivity = T300Time();
 }
 
+// FEAT-RT-187: GT7's vibration for a GT DD Pro. True: the report was part of it.
+bool FanatecVibrationReport(const std::uint8_t* report, std::size_t length) {
+    if (!Wheel().IsFanatec() || !FanatecVibration::Is(report, length)) return false;
+    static std::mutex mutex;
+    static FanatecVibration vibration;
+    static float loudest = 0.0f;
+    static int chunks = 0, lines = 0;
+    std::lock_guard lock(mutex);
+    const auto result = vibration.Report(report, length);
+    if (result == FanatecVibration::Result::Clear) PlayVibration(nullptr, 0, 0, false);
+    if (result != FanatecVibration::Result::Full) return true;
+    const int percent = VibrationPercent();
+    float* const samples = vibration.Samples();
+    for (int i = 0; i < FanatecVibration::Chunk; ++i) {
+        float& sample = samples[i];
+        loudest = std::max(loudest, std::fabs(sample));
+        sample = std::clamp(sample * static_cast<float>(percent) / 100.0f, -1.0f, 1.0f);
+    }
+    if (++chunks % 1000 == 1 && lines < 20) { // 10 s of vibration
+        ++lines;
+        APS5_LOG_ERR("Pad: FEAT-RT-187: GT DD Pro vibration, %d chunks, loudest %.3f, FfbVibration %d%%", chunks, loudest, percent);
+        loudest = 0.0f;
+    }
+    if (percent > 0) PlayVibration(samples, FanatecVibration::Chunk, FanatecVibration::Frequency, true);
+    return true;
+}
+
 void WheelReport(const std::uint8_t* report, std::size_t length) {
     if (report == nullptr || length < 2) return;
+    if (FanatecVibrationReport(report, length)) return;
     std::lock_guard lock(forceMutex);
     if (Wheel().IsT300()) {
         const auto now = T300Time();
@@ -501,13 +536,16 @@ void WheelReport(const std::uint8_t* report, std::size_t length) {
 }
 
 bool WheelFeatureReport(int reportId, std::uint8_t* report, std::size_t length) {
-    if (Wheel().IsT300()) return T300Protocol::Feature(reportId, report, length);
+    if (Wheel().IsT300()) return T300Protocol::Feature(reportId, report, length, Wheel().product);
     if (!Wheel().IsFanatec() || report == nullptr) return false;
     if (reportId == 0x33) {
-        // The rim's extra inputs (analog paddles, dials, encoders), read while driving: all at
-        // rest. Without an answer the SDK's input update fails and the car cannot be driven.
+        // The rim's extra inputs (analog paddles, dials, encoders), read while driving: all at rest but the second pair of
+        // paddles (FEAT-RT-189). Without an answer the SDK's input update fails and the car cannot be driven.
         std::uint8_t extra[64]{};
         extra[0] = 0x33;
+        extra[12] = FanatecPaddles(ReadWheel().buttons);
+        static std::atomic<bool> told{false};
+        if (extra[12] != 0 && !told.exchange(true)) PAD_WHEEL_LOG("Pad: wheel: the second paddles go to the game (%02x)", extra[12]);
         std::memcpy(report, extra, std::min<std::size_t>(length, sizeof(extra)));
         return true;
     }
@@ -517,11 +555,13 @@ bool WheelFeatureReport(int reportId, std::uint8_t* report, std::size_t length) 
     // version (big endian; 16-bit constant forces need 674 or later), the rest left at zero.
     std::uint8_t config[64]{};
     config[0] = 0x31;
+    config[1] = Wheel().TakesVibration() ? 0x02 : 0x00;  // FEAT-RT-187: 2: the base plays the game's vibration
     config[2] = 0x01;
     config[3] = 0x01;
     config[6] = 0x01;  // ClubSport pedals (with a clutch)
     config[7] = 0x02;
     config[8] = 0xb0;  // firmware 688
+    config[12] = static_cast<std::uint8_t>(Wheel().baseModel);  // FEAT-RT-189: 12: a GT DD Extreme
     std::memcpy(report, config, std::min<std::size_t>(length, sizeof(config)));
     return true;
 }
@@ -570,6 +610,39 @@ bool WaitForWheel(int milliseconds) {
     return ready.load() && ReadWheel().connected;
 }
 
+// FEAT-RT-187: the launcher's Vibration slider counts while the game runs. Looks once a second whether the file has changed, and
+// reads it when it has then stayed the same for a second (the launcher may still be writing it).
+int VibrationPercent() {
+    static std::atomic<int> percent{Wheel().ffbVibration};
+    static std::mutex mutex;
+    static auto next = std::chrono::steady_clock::time_point{};
+    static std::filesystem::file_time_type read{}, seen{};
+    std::unique_lock lock(mutex, std::try_to_lock);
+    const auto now = std::chrono::steady_clock::now();
+    if (!lock || now < next) return percent.load();
+    const bool first = next == std::chrono::steady_clock::time_point{};
+    next = now + std::chrono::seconds(1);
+    std::error_code error;
+    const auto written = std::filesystem::last_write_time(WheelFile(), error);
+    if (error) return percent.load();
+    if (first) read = seen = written;
+    if (written == read || std::exchange(seen, written) != written) return percent.load();
+    read = written;
+    std::ifstream file(WheelFile());
+    std::string line;
+    while (std::getline(file, line)) {
+        std::string key;
+        const auto equals = line.find('=');
+        if (equals == std::string::npos) continue;
+        for (const char c : line.substr(0, equals))
+            if (!std::isspace(static_cast<unsigned char>(c))) key += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (key != "ffbvibration") continue;
+        const int value = std::clamp(std::atoi(line.c_str() + equals + 1), 0, 400);
+        if (percent.exchange(value) != value) APS5_LOG_ERR("Pad: FEAT-RT-187: vibration now %d%%", value);
+    }
+    return percent.load();
+}
+
 const WheelSettings& Wheel() {
     static const WheelSettings settings = [] {
         WheelSettings result;
@@ -583,6 +656,7 @@ const WheelSettings& Wheel() {
             path = root / "ryty-wheel.ini";
             file.open(path);
         }
+        WheelFile() = path;
         std::string line;
         while (std::getline(file, line)) {
             line = line.substr(0, line.find_first_of("#;"));
@@ -614,6 +688,8 @@ const WheelSettings& Wheel() {
                 if (colon != std::string::npos) {
                     result.vendor = static_cast<unsigned>(std::strtoul(value.substr(0, colon).c_str(), nullptr, 16));
                     result.product = static_cast<unsigned>(std::strtoul(value.substr(colon + 1).c_str(), nullptr, 16));
+                    const auto model = value.find(':', colon + 1);
+                    if (model != std::string::npos) result.baseModel = std::strtoul(value.substr(model + 1).c_str(), nullptr, 16) & 0xff;
                 }
             } else if (key == "device" || key == "pedals" || key == "shifter") {  // FEAT-RT-176; empty: RyGT looks for it itself
                 const auto colon = value.find(':');
@@ -631,6 +707,8 @@ const WheelSettings& Wheel() {
         PAD_WHEEL_LOG("Pad: force feedback: gain %d%%, damping %d%%, detail %d%%, vibration %d%%%s", result.ffbGain, result.ffbDamping,
             result.ffbDetail, result.ffbVibration, result.ffbInvert ? ", reversed" : "");
         APS5_LOG_ERR("Pad: pedal deadzone %d%%", result.pedalDeadzone);
+        APS5_LOG_ERR("Pad: the game sees the wheel as %04x:%04x%s, vibration %d%%", result.vendor, result.product,
+            result.baseModel != 0 ? " (another base model)" : "", result.ffbVibration);
         PAD_WHEEL_LOG("Pad: wheel settings: rotation %d, pedal max %u, angle in %s, present as %04x:%04x, capability 0x%x",
             result.rotation, result.pedalMax, result.angleRadians ? "radians" : "degrees", result.vendor, result.product, result.capability);
         const auto picked = [](const char* what, const WheelSettings::UsbId& id) {
@@ -700,7 +778,7 @@ extern "C" void PadWheelTelemetry_nid_postfix(WheelTelemetry* out) {
     t.ffbGain = settings.ffbGain;
     t.ffbDamping = settings.ffbDamping;
     t.ffbDetail = settings.ffbDetail;
-    t.ffbVibration = settings.ffbVibration;
+    t.ffbVibration = Pad::VibrationPercent();
     Pad::FillMozaTelemetry(t);
     if (const WheelInput* input = wheel.load()) {
         const WheelForces forces = input->RequestedForces();

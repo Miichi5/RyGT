@@ -36,6 +36,7 @@
 #include "video_core/renderer_vulkan/gpu_markers.h"
 #include "video_core/renderer_vulkan/gpu_memory_placement.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+#include "video_core/renderer_vulkan/memory_log.h"
 #include "video_core/renderer_vulkan/native_mode.h"
 #include "video_core/renderer_vulkan/sample_locations.h"
 #include "video_core/renderer_vulkan/vk_bindless_heap.h"
@@ -2480,6 +2481,7 @@ void Instance::LogDeviceFault() const {
 
 void Instance::WriteDeviceFault() const {
     LOG_CRITICAL(Render_Vulkan, "DIAG-243: the GPU device was lost");
+    MemoryLog::Report("the GPU device was lost"); // DIAG-SGT-596
 #ifdef RYTY_GPU
     RytyPrepareGpuCrash("the GPU device was lost"); // FEAT-SGT-332
 #endif

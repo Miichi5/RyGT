@@ -10,19 +10,27 @@ using System.Xml;
 
 namespace RyGT
 {
-    // FEAT-GT7-917: experimental Thai menu for US 1.73. Only edit the list of
-    // locales in the verified, staged conversion. The source dump stays intact.
-    internal static class Gt7Thai
+    // FEAT-GT7-1312: Chinese (Traditional and Simplified) and Thai menus for US 1.73.
+    // Only edit the list of locales in the verified, staged conversion. The source
+    // dump stays intact. FEAT-GT7-917 added Thai here first.
+    internal static class Gt7Languages
     {
-        internal const string Language = "27";
+        internal const string ChineseTraditional = "10";
+        internal const string ChineseSimplified = "11";
+        internal const string Thai = "27";
         internal const string Us = "US,FR,JP,BP,MS";
+        const string Chinese = ",TW,CN";
         const int Stride = 192, Field = 128;
         const string Asia = "US,TW,KR,TH,CN";
         const string Europe = "GB,FR,DE,IT,ES,PT,NL,RU,PL,TR,EL,CZ,AR,JP";
 
-        internal static bool Requested(string edition, bool verified173, string language)
+        internal static string Hint(string language)
         {
-            return verified173 && edition == GameLayout.TitleId && language == Language;
+            if (language == ChineseTraditional || language == ChineseSimplified)
+                return "Chinese menus in GT7 US 1.73: run Set up once with Chinese selected, then press Play. Requires Chinese text in the game data.";
+            if (language == Thai)
+                return "Thai menus in GT7 US 1.73: run Set up once with Thai selected, then press Play. Requires Thai text in the game data.";
+            return null;
         }
 
         static bool Matches(byte[] data, int pos, string text)
@@ -32,7 +40,13 @@ namespace RyGT
             return true;
         }
 
-        internal static bool IncludeThai(byte[] data)
+        static bool IsKnownList(byte[] data, int pos)
+        {
+            return Matches(data, pos, Us) || Matches(data, pos, Us + Chinese) ||
+                   Matches(data, pos, Us + ",TH") || Matches(data, pos, Us + Chinese + ",TH");
+        }
+
+        internal static bool IncludeLanguages(byte[] data, bool thai)
         {
             int found = -1;
             for (int pos = Stride; pos <= data.Length - Stride - Field; ++pos)
@@ -40,23 +54,34 @@ namespace RyGT
                 if (data[pos] != 'U' || data[pos + 1] != 'S' ||
                     !Matches(data, pos - Stride, Europe) || !Matches(data, pos + Stride, Asia))
                     continue;
-                if (found >= 0) throw new InvalidDataException("GT7 Thai: ambiguous language tables. No conversion installed.");
+                if (found >= 0) throw new InvalidDataException("GT7 languages: ambiguous language tables. No conversion installed.");
                 found = pos;
             }
-            if (found >= 0 && Matches(data, found, Us + ",TH")) return false;
-            if (found < 0 || !Matches(data, found, Us))
-                throw new InvalidDataException("GT7 Thai: unexpected US language table. Select English (US) and run Set up again.");
-            Encoding.ASCII.GetBytes(",TH").CopyTo(data, found + Us.Length);
+            if (found < 0) throw new InvalidDataException("GT7 languages: unexpected US language table. Select English (US) and run Set up again.");
+            string wanted = Us + Chinese + (thai ? ",TH" : "");
+            if (Matches(data, found, wanted)) return false;
+            if (!IsKnownList(data, found))
+                throw new InvalidDataException("GT7 languages: unexpected US language table. Select English (US) and run Set up again.");
+            var field = new byte[Field];
+            Encoding.ASCII.GetBytes(wanted).CopyTo(field, 0);
+            field.CopyTo(data, found);
             return true;
         }
 
-        internal static void Prepare(string staged, Action<string> log)
+        internal static void Prepare(string staged, string language, Action<string> log)
         {
             byte[] data = File.ReadAllBytes(staged);
-            bool changed = IncludeThai(data);
+            bool thai = language == Thai;
+            bool changed;
+            try { changed = IncludeLanguages(data, thai); }
+            catch (InvalidDataException e)
+            {
+                log("GT7 languages: " + e.Message + " Language list left unchanged.");
+                return;
+            }
             if (changed) File.WriteAllBytes(staged, data);
-            log("GT7 Thai: US 1.73 language list " + (changed ? "extended" : "already enabled") +
-                " (TH). In-game text depends on the installed game data.");
+            log("GT7 languages: US 1.73 language list " + (changed ? "extended" : "already enabled") +
+                " (TW, CN" + (thai ? ", TH" : "") + "). In-game text depends on the installed game data.");
         }
     }
 
@@ -632,6 +657,20 @@ namespace RyGT
                 }
             }
             return entries;
+        }
+
+        /// The record with GT7's options (FEAT-RT-190: among them the button pages), or null. Only read, also while the game runs.
+        internal static byte[] Options(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var copy = new MemoryStream())
+            {
+                if (stream.Length > MaxBytes) return null;
+                stream.CopyTo(copy);
+                var data = copy.ToArray();
+                var record = Records(data).FirstOrDefault(r => r.Name == "OPTION");
+                return record == null ? null : data.Skip(record.Offset + Header).Take(record.Size - Header).ToArray();
+            }
         }
 
         internal static string[] MediaHeaders(string path)

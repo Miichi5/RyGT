@@ -669,19 +669,25 @@ namespace RyGT
             int stored;
             language.SelectedIndex = int.TryParse(ReadStringSetting("General", "system_language", "1"), out stored) &&
                                      stored >= 0 && stored < SystemLanguages.Length ? stored : 1;
-            // FEAT-GT7-917: tell players with an existing conversion when to run Set up.
-            var thaiHint = Hint("Thai menus in GT7 US 1.73: run Set up once with Thai selected, then press Play. Requires Thai text in the game data.");
-            thaiHint.Visible = language.SelectedIndex.ToString() == Gt7Thai.Language;
+            // FEAT-GT7-917, FEAT-GT7-1312: tell players with an existing conversion when to run Set up.
+            var languageHint = Hint("");
+            Action refreshLanguageHint = delegate
+            {
+                string hint = Gt7Languages.Hint(language.SelectedIndex.ToString());
+                languageHint.Text = hint ?? "";
+                languageHint.Visible = hint != null;
+            };
+            refreshLanguageHint();
             language.SelectedIndexChanged += delegate
             {
-                thaiHint.Visible = language.SelectedIndex.ToString() == Gt7Thai.Language;
+                refreshLanguageHint();
                 try { WriteSetting("General", "system_language", language.SelectedIndex.ToString()); }
                 catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
             };
             row.Controls.Add(label);
             row.Controls.Add(language);
             panel.Controls.Add(row);
-            panel.Controls.Add(thaiHint);
+            panel.Controls.Add(languageHint);
         }
 
         // FEAT-GT7-349: GT7's units of measurement, which the game only takes from its language. One setting,
@@ -1261,9 +1267,8 @@ namespace RyGT
                 if (sourceHash != Gt7Update173.FileHash(layout.Get("eboot.bin")) ||
                     profile173.Identity() != OfflinePatch.Load173(Path.Combine(root, "patches")).Identity())
                     throw new InvalidDataException("GT7 1.73 input or profile changed during Set up. Try again.");
-                // FEAT-GT7-917: never edit the original dump or the installed executable in place.
-                if (Gt7Thai.Requested(layout.Edition, update173, GameSetting(root, "General", "system_language") as string))
-                    Gt7Thai.Prepare(convertedExe, line => Log(line));
+                // FEAT-GT7-1312: never edit the original dump or the installed executable in place.
+                Gt7Languages.Prepare(convertedExe, GameSetting(root, "General", "system_language") as string, line => Log(line));
                 stamp173 = Gt7Update173.State(sourceHash, profile173, convertedExe);
                 PrepareSave173(root, false);
                 SaveImport173.Guard(root, true, WarnUnknown173);
@@ -1778,7 +1783,7 @@ namespace RyGT
                     var customEnv = new Settings(GameInfo.GT7.IniPath(root)).Env;
                     ConfigureDisplayLaunch(start, root, GameInfo.GT7, customEnv);
                     // FEAT-GT7-917: record a conflicting Advanced setting without logging personal data.
-                    if (language == Gt7Thai.Language)
+                    if (language == Gt7Languages.Thai)
                         AppendSetupLog(root, GameInfo.GT7.TitleId, start.EnvironmentVariables["RYGT_SYSTEM_LANGUAGE"] == language
                             ? "GT7 Thai: launch language 27 (Thai)."
                             : "GT7 Thai: Advanced overrides the selected language. Check RYGT_SYSTEM_LANGUAGE.");

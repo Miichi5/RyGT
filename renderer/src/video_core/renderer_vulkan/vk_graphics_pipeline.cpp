@@ -469,11 +469,13 @@ public:
     // Port of MR14 PERF-GT7-041, adapted to device-scoped owned libraries.
     // The shared creation cache also removes failed pending entries before retry.
     template<class Factory>
-    std::pair<Owner, bool> GetOrCreate(vk::Device device, u64 key, bool share, Factory&& factory) {
+    std::pair<Owner, bool> GetOrCreate(vk::Device device, u64 key, bool share, std::vector<vk::ShaderModule> modules, Factory&& factory) {
         bool created = false;
         const auto create = [&] {
             created = true;
-            return std::make_shared<vk::UniquePipeline>(factory(), device);
+            if (modules.empty()) return std::make_shared<vk::UniquePipeline>(factory(), device);
+            auto hold = std::make_shared<ModuleHold>(device, std::move(modules)); // FIX-SGT-609: goes after the library
+            return Owner{new vk::UniquePipeline(factory(), device), [hold = std::move(hold)](vk::UniquePipeline* library) { delete library; }};
         };
         if (!share) return {create(), false};
         const bool joining = libraries.Pending({device, key}).valid();
@@ -1709,6 +1711,15 @@ GraphicsPipeline::GraphicsPipeline(
 
         // PERF-018: the shader libraries are keyed by everything their create info reads: the
         // layout's bindings, the stage modules, and the state of their pipeline subset.
+        // FIX-SGT-604: a module by its words, not by its handle. The driver gives a destroyed
+        // module's handle to another shader, whose pipelines then drew with the first one's library
+        // while a pipeline still held it: the GPU read addresses from the wrong words of its
+        // bindless table (one layout for all shaders, so nothing else in the key differed) and the
+        // device was lost (RTX 4070, 14 such pipelines in half a minute; RyGT #289, #514).
+        const auto add_module = [](LibraryKey& library_key, vk::ShaderModule module) {
+            const u64 words = ModuleHash(module);
+            library_key.Add(words != 0 ? words : u64(static_cast<VkShaderModule>(module)));
+        };
         LibraryKey pre_raster_key{1};
         pre_raster_key.Add(part_infos[1].flags);
         pre_raster_key.Add(pipeline_rendering_ci.viewMask);
@@ -1720,7 +1731,7 @@ GraphicsPipeline::GraphicsPipeline(
         }
         for (const auto& stage_info : pre_raster_stages) {
             pre_raster_key.Add(stage_info.stage);
-            pre_raster_key.Add(static_cast<VkShaderModule>(stage_info.module));
+            add_module(pre_raster_key, stage_info.module);
         }
         pre_raster_key.Add(tessellation_state.patchControlPoints);
         pre_raster_key.Add(
@@ -1740,7 +1751,7 @@ GraphicsPipeline::GraphicsPipeline(
         // SHD-002: the fragment stage's set only.
         fragment_key.Add(set_layout_hashes[Shader::Backend::StageSet(u32(Shader::SwStage::Fragment))]);
         for (const auto& stage_info : fragment_stages) {
-            fragment_key.Add(static_cast<VkShaderModule>(stage_info.module));
+            add_module(fragment_key, stage_info.module);
         }
         // Keep FS/fragment-output multisampling identical even without sample
         // shading. The old key could link a cached 1x FS library to 4x output.
@@ -1778,6 +1789,14 @@ GraphicsPipeline::GraphicsPipeline(
         library_handles[3] = create_library(3);
         // FIX-419-GTS (follows FIX-GT7-030's may_wait): a build a draw waits for
         // (g_pipeline_build_urgent) makes its own copy of a library another build is making.
+        // FIX-SGT-609: AMD's driver reads a library's module again when a link compiles it anew.
+        const auto modules_of = [&](const auto& stages) {
+            std::vector<vk::ShaderModule> list;
+            if (instance.GetDriverID() == vk::DriverId::eAmdProprietary || instance.GetDriverID() == vk::DriverId::eAmdOpenSource) {
+                for (const auto& stage : stages) if (stage.module) list.push_back(stage.module);
+            }
+            return list;
+        };
         const auto may_share = [&](u64 hash) {
             return share_libraries &&
                    !(g_pipeline_build_urgent && library_cache.Pending(device, hash).valid());
@@ -1785,14 +1804,14 @@ GraphicsPipeline::GraphicsPipeline(
         // Fill independent fragments on the existing worker pool before waiting for
         // the single tessellation compiler. No nested threads, no extra heavy jobs.
         if (!fragment_library) {
-            auto [owner, reused] = library_cache.GetOrCreate(device, fragment_hash, may_share(fragment_hash),
+            auto [owner, reused] = library_cache.GetOrCreate(device, fragment_hash, may_share(fragment_hash), modules_of(fragment_stages),
                 [&] { return create_library(2); });
             fragment_owner = std::move(owner);
             fragment_reused = reused;
             fragment_library = **fragment_owner;
         }
         if (!pre_raster_library) {
-            auto [owner, reused] = library_cache.GetOrCreate(device, pre_raster_hash, may_share(pre_raster_hash),
+            auto [owner, reused] = library_cache.GetOrCreate(device, pre_raster_hash, may_share(pre_raster_hash), modules_of(pre_raster_stages),
                 [&] { return create_library(1); });
             pre_raster_owner = std::move(owner);
             pre_raster_reused = reused;

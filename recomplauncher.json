@@ -821,7 +821,7 @@
       "group": "GT Sport: Wheel",
       "in": "gts_wheel",
       "choices": [
-        {"label": "Fanatec direct drive (recommended)", "set": {"Present": "0eb7:0e05"}},
+        {"label": "Fanatec Podium (recommended)", "set": {"Present": "0eb7:0e05"}},
         {"label": "Logitech G29", "set": {"Present": "046d:c24f"}},
         {"label": "Thrustmaster T300RS (experimental)", "set": {"Present": "044f:b66d"}}
       ],
@@ -1522,7 +1522,7 @@
       "group": "GT7: Wheel",
       "in": "gt7_wheel",
       "choices": [
-        {"label": "Fanatec direct drive (recommended)", "set": {"Present": "0eb7:0e05"}},
+        {"label": "Fanatec Podium (recommended)", "set": {"Present": "0eb7:0e05"}},
         {"label": "Logitech G29", "set": {"Present": "046d:c24f"}},
         {"label": "Thrustmaster T300RS (experimental)", "set": {"Present": "044f:b66d"}}
       ],
