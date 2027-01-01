@@ -8,11 +8,18 @@
 #include "ryty_gpu/ryty_vr_programs.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 #include "video_core/renderer_vulkan/cull_watch.h"
+#include "video_core/renderer_vulkan/memory_log.h"
 #include "video_core/renderer_vulkan/cube_in_place.h"
 
 namespace Vulkan {
 
 namespace {
+
+/// DIAG-SGT-601: a job without a pipeline (in a race, while a worker builds it: PERF-GTS-493) is left out, and what it
+/// would have written is missing for the work after it. Counted for the report of a crash.
+void NoteLeftOut(const AmdGpu::ComputeProgram& program) {
+    MemoryLog::NoteSkippedJob(program.Address<u32*>() ? AmdGpu::GetParams(program).hash : 0);
+}
 
 /// PERF-GT7-734 (SHADGT_VR_SKY_HALF): GT7's program a39432c1 makes the sky as a cube of 64 texels (8x8x6 groups, one
 /// dispatch) and then as one of 512 (64x64x1 groups, face by face); two sets take turns. The small cube is always made.
@@ -1076,6 +1083,7 @@ void NativeRenderer::DispatchDirect() {
     const ComputePipeline* pipeline = r.AcquireComputePipeline();
     if (!pipeline) {
         NATIVE_DIAGNOSTIC(++stats.no_pipeline);
+        NoteLeftOut(r.liverpool->DrawCsRegs()); // DIAG-SGT-601
         RytyVr::Events::Note("dispatch left out", g_bind_hash); // DIAG-GT7-777
 #if !defined(NDEBUG) || defined(SHADGT_DIAGNOSTICS)
         if (r.FrameDumpActive() && r.FrameDumpCollecting()) { // DIAG-SGT-313
@@ -1895,6 +1903,7 @@ void NativeRenderer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     const ComputePipeline* pipeline = r.AcquireComputePipeline();
     if (!pipeline) {
         NATIVE_DIAGNOSTIC(++stats.no_pipeline);
+        NoteLeftOut(r.liverpool->DrawCsRegs()); // DIAG-SGT-601
         RytyVr::Events::Note("dispatch left out", g_bind_hash); // DIAG-GT7-777
 #if !defined(NDEBUG) || defined(SHADGT_DIAGNOSTICS)
         if (r.FrameDumpActive() && r.FrameDumpCollecting()) { // DIAG-SGT-313

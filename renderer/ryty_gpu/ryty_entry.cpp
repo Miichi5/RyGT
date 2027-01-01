@@ -49,6 +49,7 @@
 #include "input/controller.h"
 #include "ryty_gpu/ryty_framegen.h"
 #include "video_core/buffer_cache/import_hold.h"
+#include "video_core/renderer_vulkan/memory_log.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "ryty_gpu/ryty_input_bridge.h"
 #include "ryty_gpu/ryty_camera.h"
@@ -220,6 +221,7 @@ void RunWindowThread() {
     const int profile_result = __llvm_profile_write_file();
     std::fprintf(stderr, "[window] PGO profile write result: %d\n", profile_result);
 #endif
+    Vulkan::MemoryLog::ReportEnd(); // DIAG-SGT-601
     std::fprintf(stderr, "[window] closed: the game ends\n");
     std::fflush(stderr);
     TerminateProcess(GetCurrentProcess(), 0);

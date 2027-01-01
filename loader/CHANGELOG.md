@@ -9,6 +9,7 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-GT7-1312: GT7 US 1.73 supports Chinese (Traditional and Simplified) alongside Thai: Set up now writes the full US 1.73 language list `US,FR,JP,BP,MS,TW,CN` (and `,TH` when Thai is selected) after converting, and the Game language list shows a Set up hint for both Chinese choices and Thai. Existing conversions need Set up once more before Chinese works.
 * FEAT-GT7-1311: the Display page's list "Renderer" has Native (Multithreaded), which draws the long parts of a picture with
   three processor threads instead of one (`SHADGT_RECORDERS=3`); GT7 has this list now, too. NVIDIA cards only, not in a
   headset, in GT Sport in races and experimental: no gain there so far. One thread stays the default in both games; the
@@ -19,6 +20,25 @@ release here and `Version.cs` disagree.
   the new button "Check game files" compares samples from every file in a few seconds, or on request all of them (SHA-256).
 * FEAT-GT7-1282: GT7's Display page has "Play on": the monitor or the VR headset (`SHADGT_VR`); it was on the Advanced page only.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
+* FEAT-RT-190: less text on "Wheel & Pedals": a setting's explanation shows while the mouse is on it. "Restart the game after a change."
+  stands only where it is needed: with "Game sees" on a Fanatec or a MOZA, GT7 follows the force sliders while you drive.
+* FEAT-RT-190: click a button of the wheel drawing and the card also says what it does in GT7 ("In GT7: Flash High Beams"), for the wheel
+  in "Game sees". It comes from GT7's own save, or is the game's default where you changed nothing. The save is only read.
+* FEAT-RT-190: the same on the drawing itself: hold the mouse on a button, or press it on your wheel, and a tip shows what it does in GT7 for as long as you do.
+* FEAT-RT-190: the labels of the paddles and the steering, with their lines, go round with the drawn wheel.
+* FEAT-RT-189: picking your wheel sets "Game sees" to exactly that base where GT7 knows it: Fanatec Podium, GT DD Pro and CSL Elite,
+  Logitech G29/G923 and G PRO, Thrustmaster T300RS, and MOZA (GT7 1.73). An RS50 begins as a G29, a T150, a T-GT and a T598 as a
+  T300RS; those, and a GT DD Extreme, can be picked by hand. Another
+  wheel of these makes gets the nearest one (a MOZA R3 the R5 / R16, a T248 the T300RS). All other makes are a Fanatec Podium, as before.
+* FEAT-RT-189: a warning under "Game sees": GT7 has a button page for each wheel, so check your buttons after a change.
+* FEAT-RT-189: hold the mouse on "Game sees" to read what the choice means: it is experimental and yours to change. The guide: docs/user/WHEEL_MODELS.md.
+* FEAT-RT-189: the wheel drawing is that of the base in "Game sees", with each button where the game's button page has it. Pressed
+  buttons light up blue.
+* FEAT-RT-189: a Fanatec Podium has its second pair of paddles, L4 and R4, on the drawing. Map any two buttons of your wheel to them.
+* FEAT-RT-187: "Game sees" has two more Fanatec models for GT7: the GT DD Pro, with the game's own vibration on top of the force, and
+  the CSL Elite. Each has its own name and button page in the game. Picking one sets the Vibration slider (20% for a GT DD Pro); moving the slider now counts while the game runs.
+* FEAT-RT-187: "Fanatec direct drive" in "Game sees" is now called "Fanatec Podium", the name the game itself shows for it. The setting
+  behind it is the same.
 * FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
   the About page turn it on, as Android's developer options; the switch under Logging is gone. Who had the page showing
   keeps it. About > Developer mode turns it off again.
@@ -41,7 +61,7 @@ release here and `Version.cs` disagree.
   controller and the keyboard, and GT7's belts, seat, SimHub and Simucube settings are on the Rig page's last tab.
   * "My wheel is", "My pedals are" and "My shifter is": pick the device from a list of what is connected, when it gets no
     force feedback (RyGT does not know it), when the force goes to another device, or when the wrong pedals are used.
-    Automatic, as before, is the default. Saved for each game.
+    Saved for each game.
   * Detect all asks for each pedal, or each gear, in turn. What the game maps by itself is shown, marked as automatic.
     What to press or turn now is shown larger, in yellow, on the Controls page too.
   * The pedals' deadzone has a slider, and "Fix a force that drops out" starts the force again for wheels that stop it.
@@ -49,6 +69,10 @@ release here and `Version.cs` disagree.
     every other wheel. You can still change it. "Pad reports as the wheel", a test
     switch that takes the game's forces away, is now "Gamepad stands in for the wheel": only shown where it is on, with what
     it does, to turn it off.
+* FEAT-RT-191: picking a MOZA sets "Game sees" to MOZA (GT7 1.73) and Vibration to 200%; any other wheel sets Vibration to 0%.
+  "Automatic" and "Any device" are gone from the lists of wheels, pedals and shifters: until you pick a device they say
+  "Pick your wheel", "Pick your pedals" or "Pick your shifter". "Game sees" no longer calls Fanatec the better choice
+  while Logitech or Thrustmaster is set.
 * FEAT-RT-177: "Game sees" on GT7's Rig page has MOZA (experimental) with GT7 1.73: the game drives the wheel through its own
   MOZA support, with any wheel that has force feedback. Its stream of vibrations, and its spring, damper and friction
   effects, are played; without a spring from the game the wheel keeps its centering spring. The vibration stream is

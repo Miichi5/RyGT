@@ -653,7 +653,7 @@ float Wave(double time) {
     return g_wave.offset + g_wave.size * value;
 }
 
-/// FEAT-RT-177: the vibration stream GT7 plays on a MOZA base (Pad::PlayVibration): samples of -1..1 at its frequency.
+/// FEAT-RT-177, FEAT-RT-187: the vibration stream GT7 plays on a MOZA base or a GT DD Pro (Pad::PlayVibration): samples of -1..1 at its frequency.
 constexpr int VibCapacity = 8192;       // samples kept, a power of two
 std::array<float, VibCapacity> g_vib{}; ///< with g_shaper_mutex
 float g_vib_last = 0.0f;                ///< the last value played, held in a small gap, with g_shaper_mutex
@@ -1044,6 +1044,18 @@ void Start(u8* exe_base) {
                 if (const auto listenVibration = reinterpret_cast<ListenVibration>(GetProcAddress(pad, "58dlM2KP5HQ"))) // PadSetVibrationListener
                     listenVibration(&PlainVibration);
                 std::fprintf(stderr, "[wheel] FEAT-RT-177: a MOZA base's force, %s\n", g_smooth ? "smoothed here" : "as it comes");
+                return;
+            }
+        }).detach();
+    }
+    // FEAT-RT-187: with "Game sees" on a GT DD Pro, libScePad has GT7's vibration too; it goes on top of the smoothed force.
+    if (g_fanatec && g_smooth) {
+        std::thread([] {
+            for (u32 i = 0; i < 6000; ++i, Sleep(10)) {
+                const HMODULE pad = GetModuleHandleA("libScePad.prx");
+                if (!pad) continue;
+                using ListenVibration = void (*)(void (*)(const float*, int, int, bool));
+                if (const auto listen = reinterpret_cast<ListenVibration>(GetProcAddress(pad, "58dlM2KP5HQ"))) listen(&PlainVibration); // PadSetVibrationListener
                 return;
             }
         }).detach();

@@ -195,7 +195,7 @@ namespace RyGT
             settings.SetColumnSpan(gameWheelMode, 2);
             settings.Controls.Add(new Label { Text = "Game sees the wheel as (its force feedback driver)", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
             presentAs = new DarkComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180, FlatStyle = FlatStyle.Flat };
-            presentAs.Items.AddRange(Wheel.PresentNamesFor(false));
+            presentAs.Items.AddRange(Wheel.PresentNamesFor(false, false));
             presentAs.SelectedIndex = 0;
             settings.Controls.Add(presentAs);
             var t300Hint = new Label { Text = Wheel.T300ModeHint, AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
