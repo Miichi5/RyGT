@@ -4,6 +4,8 @@
 * [Usage](user/USAGE.md) - CLI reference, options and the JSON report.
 * [Input mapping](user/INPUT_MAPPING.md) - controller, keyboard and mouse
   configuration for ported games.
+* [Which wheel does the game see?](user/WHEEL_MODELS.md) - what "Game sees" does, what is
+  picked for your wheel and how the choices differ.
 * [GT7 with a sim rig](user/RIG.md) - belt tensioner, haptic seat, wind, ActivePedal
 * [Compatibility](user/COMPATIBILITY.md) - tested games.
 * [RytyNet](user/RYTNET.md) - the experimental online-mode bridge.

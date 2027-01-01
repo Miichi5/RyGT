@@ -2,6 +2,7 @@
 #include "common/bindless_switch.h"
 #include "video_core/shader_store_prune.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache_internal.h"
+#include "video_core/renderer_vulkan/memory_log.h"
 
 namespace Vulkan {
 
@@ -253,6 +254,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         liverpool->on_command_buffer_start = [this] { ReadAheadAtBufferStart(); };
     }
     PipelineUses::Preload(); // FIX-SGT-192: the use counts are read here, not by a draw
+    MemoryLog::Start(); // DIAG-SGT-596
     // FIX-SGT-289 (RyGT #220): no relaxed float by default on NVIDIA drivers 600+ (black GT7 tyres).
     Shader::relaxed_float_default.store(
         !(instance.IsNvidiaDriver() && ((instance.GetDriverVersion() >> 22) & 0x3ff) >= 600),
@@ -748,8 +750,7 @@ PipelineCache::~PipelineCache() {
         // PERF-GT7-118: the modules the readers made that no draw took.
         std::scoped_lock lk{prefetched_mutex};
         for (const auto& [key, module] : prefetched_modules) {
-            ForgetModuleCode(instance.GetDevice(), module);
-            instance.GetDevice().destroyShaderModule(module);
+            DestroyModule(instance.GetDevice(), module); // FIX-SGT-609
         }
         prefetched_modules.clear();
         prefetched_order.clear();

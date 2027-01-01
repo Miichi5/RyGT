@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <exception>
 #include "SceTypes.hpp"
+#include "prx/libScePad/include/T300Protocol.hpp"
 
 struct PadTouchPoint {
     bool active = false;
@@ -203,9 +204,15 @@ struct WheelSettings {
     bool IsPart(unsigned usbVendor, unsigned usbProduct) const {
         return !device.Is(usbVendor, usbProduct) && (pedals.Is(usbVendor, usbProduct) || shifter.Is(usbVendor, usbProduct));
     }
-    // FEAT-RT-031: native T300RS identity presented to the guest's Thrustmaster SDK.
-    bool IsT300() const { return vendor == 0x044f && product == 0xb66d; }
+    // FEAT-RT-189: a third number behind "Present": the Fanatec base model, for a GT DD Extreme (12), which has the GT DD Pro's USB ID.
+    unsigned baseModel = 0;
+    // FEAT-RT-031, FEAT-RT-189: the Thrustmaster wheels GT7 drives as a T300RS (T300Protocol.hpp).
+    bool IsT300() const { return vendor == 0x044f && T300Protocol::ModelOf(product) != 0; }
+    // The USB product the game finds: on a PS4 a T150, a T-GT and a T598 have the T300RS's; the game then asks them for their model.
+    unsigned UsbProduct() const { return IsT300() ? T300Protocol::T300RS : product; }
     bool IsFanatec() const { return vendor == 0x0eb7; }
+    // FEAT-RT-187: a GT DD Pro, the Fanatec base GT7 plays its vibration on.
+    bool TakesVibration() const { return IsFanatec() && product == 0x0e07; }
     // FEAT-RT-177: GT7 1.73's own MOZA library (MozaBridge.cpp); the wheel is then not on scePad at all.
     bool IsMoza() const { return vendor == 0x346e; }
     int capability = 0;          // steering-wheel capability bits reported to the game
@@ -215,7 +222,7 @@ struct WheelSettings {
     int ffbDamping = 10;
     // Extra strength for quick changes in the title's force (kerbs, bumps), 0-200 percent.
     int ffbDetail = 0;
-    // FEAT-RT-177: strength of GT7 1.73's MOZA vibration stream in percent (0-400); 200 is gain 2.
+    // FEAT-RT-177, FEAT-RT-187: strength of GT7's vibration for a MOZA or a GT DD Pro, in percent (0-400); 200 is gain 2.
     int ffbVibration = 200;
     // FEAT-RT-176: starts the constant force again 20 times a second. Some wheels stop an endless
     // force by themselves; on others each start can be felt, so it is off by default.
@@ -231,6 +238,8 @@ struct WheelSettings {
     int pedalDeadzone = 2;
 };
 const WheelSettings& Wheel();
+// Wheel().ffbVibration, and what the launcher has written since.
+int VibrationPercent();
 
 // True when [address, address + size) can be read, for logging what the game passes.
 bool Readable(const void* address, std::size_t size);

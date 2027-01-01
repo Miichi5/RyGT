@@ -508,6 +508,17 @@ bool RendererHandlesIllegalInstruction(EXCEPTION_POINTERS* info) {
     return handler != nullptr && handler(info) == 1;
 }
 
+// DIAG-SGT-596: the renderer writes how much memory was in use before the crash. Last in a report, which is flushed first.
+void RendererReportsMemory(const char* what) {
+    std::fflush(stderr);
+    if (HMODULE renderer = GetModuleHandleA("libSceVideoOut.prx")) {
+        using MemoryFunction = void (*)(const char*);
+        if (const auto report = reinterpret_cast<MemoryFunction>(reinterpret_cast<void*>(GetProcAddress(renderer, "RytyGpuReportMemory")))) {
+            report(what);
+        }
+    }
+}
+
 // APS5_TRACE_THROW=1 reports each C++ exception thrown by Ryty's (GCC-built) libraries as it is
 // raised: its type, its message when it is a standard exception, and the code addresses on the
 // stack. An exception that escapes into guest frames cannot be unwound (STATUS_BAD_FUNCTION_TABLE),
@@ -705,6 +716,7 @@ LONG WINAPI ReportCrash(EXCEPTION_POINTERS* info) {
             }
         }
     }
+    RendererReportsMemory("before the crash");
     std::fflush(stderr);
     // Ending the process here skips DLL_PROCESS_DETACH: an exit through the normal path from a faulting
     // thread can deadlock in the GPU driver's teardown (seen with NVIDIA Vulkan), leaving a process that
@@ -736,6 +748,7 @@ void ReportBacktrace(const char* what) {
 
 void AbortSignalHandler(int) {
     ReportBacktrace("abort() (SIGABRT)");
+    RendererReportsMemory("before abort()");
 }
 
 void InvalidParameterHandler(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, std::uintptr_t) {

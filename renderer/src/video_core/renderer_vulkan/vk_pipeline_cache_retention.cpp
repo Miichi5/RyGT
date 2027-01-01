@@ -1,6 +1,7 @@
 // REFACTOR-SGT-308: PipelineCache's pipeline owner release and trimming, moved from vk_pipeline_cache.cpp.
 #include "video_core/renderer_vulkan/vk_pipeline_cache_internal.h"
 #include "video_core/renderer_vulkan/stale_pipeline_builds.h" // FIX-SGT-395
+#include "video_core/renderer_vulkan/memory_log.h"
 #include "common/ryty_config.h"
 
 namespace Vulkan {
@@ -134,6 +135,7 @@ void PipelineCache::TrimUnusedPipelines() {
         usage_bytes += budget.heapUsage[i];
         budget_bytes += std::min<u64>(budget.heapBudget[i], heap.size);
     }
+    if (reports_budget) MemoryLog::NoteVideo(usage_bytes, budget_bytes); // DIAG-SGT-596
     const bool vram_pressure =
         reports_budget && PipelineRetentionUnderPressure(usage_bytes, budget_bytes);
     const bool under_pressure = vram_pressure || system_pressure;
@@ -440,8 +442,7 @@ void PipelineCache::ReleasePrewarmModules(bool interim) {
     const vk::Device device = instance.GetDevice();
     auto destroy = [device, doomed = std::move(doomed)] {
         for (const auto module : doomed) {
-            ForgetModuleCode(device, module);
-            device.destroyShaderModule(module);
+            DestroyModule(device, module); // FIX-SGT-609
         }
     };
     // The GPU never uses a module; the wait only keeps it behind pipelines that wait themselves. The game
@@ -551,8 +552,7 @@ void PipelineCache::ReleaseIdleStoredModules() {
     scheduler.DeferOperation([device, doomed = std::move(doomed)]() mutable {
         PipelineRetirementWorker().Enqueue([device, doomed = std::move(doomed)] {
             for (const auto module : doomed) {
-                ForgetModuleCode(device, module);
-                device.destroyShaderModule(module);
+                DestroyModule(device, module); // FIX-SGT-609
             }
         });
     });

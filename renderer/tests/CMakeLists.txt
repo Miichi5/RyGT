@@ -477,6 +477,13 @@ if (WIN32)
 endif()
 gtest_discover_tests(shadgt_object_views_test)
 
+# FIX-SGT-609: a shader module stays while a library made of it lives.
+add_executable(shadps4_held_modules_test test_held_modules.cpp)
+target_include_directories(shadps4_held_modules_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadps4_held_modules_test PRIVATE cxx_std_23)
+target_link_libraries(shadps4_held_modules_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadps4_held_modules_test)
+
 # PERF-GT7-1155: shaders that draw both eyes at once, with sets and with bindless.
 add_executable(shadgt_eyes_patch_test test_eyes_patch.cpp)
 target_include_directories(shadgt_eyes_patch_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR})
@@ -604,6 +611,12 @@ target_include_directories(shadps4_stale_pipeline_builds_test PRIVATE ${CMAKE_SO
 target_compile_features(shadps4_stale_pipeline_builds_test PRIVATE cxx_std_23)
 target_link_libraries(shadps4_stale_pipeline_builds_test PRIVATE GTest::gtest_main)
 gtest_discover_tests(shadps4_stale_pipeline_builds_test)
+
+add_executable(shadgt_memory_history_test test_memory_history.cpp) # DIAG-SGT-596
+target_include_directories(shadgt_memory_history_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_memory_history_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_memory_history_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_memory_history_test)
 
 # FIX-SGT-481: when a wait for GPU work counts as lost work.
 add_executable(shadgt_present_watchdog_test test_present_watchdog.cpp)

@@ -454,7 +454,7 @@ int APS5_VABI PlayHighFreq(const void* data, int count) { // Moza_FfPlayHighFreq
     if (valid) {
         // Samples of the car's sounds swing around zero; a DC part would push the wheel to one side.
         mean = static_cast<float>(sum / count);
-        const float vibrationGain = static_cast<float>(Pad::Wheel().ffbVibration) / 100.0f;
+        const float vibrationGain = static_cast<float>(Pad::VibrationPercent()) / 100.0f;
         for (float& value : samples) {
             value = std::clamp((value - mean) * streamScale * vibrationGain, -1.0f, 1.0f);
             outPeak = std::max(outPeak, std::fabs(value));

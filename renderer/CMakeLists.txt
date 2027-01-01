@@ -1256,6 +1256,9 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_pipeline_cache_translation.cpp
                src/video_core/renderer_vulkan/vk_pipeline_cache_programs.cpp
                src/video_core/renderer_vulkan/vk_pipeline_cache_retention.cpp
+               src/video_core/renderer_vulkan/memory_log.cpp
+               src/video_core/renderer_vulkan/memory_log.h
+               src/video_core/renderer_vulkan/memory_history.h
                src/video_core/renderer_vulkan/vk_pipeline_cache_internal.h
                src/video_core/renderer_vulkan/vk_pipeline_cache.h
                src/video_core/renderer_vulkan/shader_capture.cpp
@@ -1306,6 +1309,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/buffer_families.h
                src/video_core/renderer_vulkan/vk_shader_hle.cpp
                src/video_core/renderer_vulkan/vk_shader_hle.h
+               src/video_core/renderer_vulkan/held_modules.h
                src/video_core/renderer_vulkan/vk_shader_util.cpp
                src/video_core/renderer_vulkan/vk_shader_util.h
                src/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp

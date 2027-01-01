@@ -14,7 +14,7 @@ Supported input sources are:
 
 Game-controller bindings are enabled automatically and are not affected by keyboard or mouse overrides in this file.
 
-Supported actions are `Cross`, `Circle`, `Triangle`, `Square`, `L1`, `R1`, `L2`, `R2`, `L3`, `R3`, `Options`, `Up`, `Right`, `Down`, `Left`, `LeftStickLeft`, `LeftStickRight`, `LeftStickUp`, `LeftStickDown`, `RightStickLeft`, `RightStickRight`, `RightStickUp`, `RightStickDown`, `TouchLeft`, `TouchRight`, `ToggleMouse`, `ToggleFullscreen`, `Gear1`, `Gear2`, `Gear3`, `Gear4`, `Gear5`, `Gear6`, `Gear7`, `GearR`, and `Handbrake`.
+Supported actions are `Cross`, `Circle`, `Triangle`, `Square`, `L1`, `R1`, `L2`, `R2`, `L3`, `R3`, `L4`, `R4` (the second pair of paddles, with "Game sees" on a Fanatec), `Options`, `Up`, `Right`, `Down`, `Left`, `LeftStickLeft`, `LeftStickRight`, `LeftStickUp`, `LeftStickDown`, `RightStickLeft`, `RightStickRight`, `RightStickUp`, `RightStickDown`, `TouchLeft`, `TouchRight`, `ToggleMouse`, `ToggleFullscreen`, `Gear1`, `Gear2`, `Gear3`, `Gear4`, `Gear5`, `Gear6`, `Gear7`, `GearR`, and `Handbrake`.
 
 For example, this changes Cross to F or Space, moves the left stick to IJKL, uses the mouse buttons for Square and R2, and keeps all other built-in bindings:
 
@@ -36,7 +36,7 @@ An invalid line reports the file and line number and stops input initialization.
 
 Racing wheels (Logitech G25/G27/G29/G920/G923/G PRO, Moza, Fanatec, PXN VD4, Thrustmaster (T150, T248, T300, TX, TS-XW, T-GT, T818 and the like; not its gamepads or flight sticks) and any device SDL reports as a wheel) and other joysticks that SDL does not map as game controllers are read by libScePad on their own thread, whichever window or renderer is in use.
 
-The wheel is reported to the game as a native steering wheel: `scePadOpenExt` opens it, `scePadReadExt`/`scePadReadStateExt` read it, and `scePadDeviceClassParseData` reports its position, throttle, brake and clutch through the steering-wheel device class. By default it presents itself as a Fanatec direct-drive base (`0eb7:0e05`), which GT Sport drives through its Fanatec SDK; it can present itself as a Logitech G29 (`046d:c24f`) instead, which GT Sport drives through its `logiWheel.prx`. The wheel's mapped buttons also reach player 1's ordinary pad, so menus can be used with it.
+The wheel is reported to the game as a native steering wheel: `scePadOpenExt` opens it, `scePadReadExt`/`scePadReadStateExt` read it, and `scePadDeviceClassParseData` reports its position, throttle, brake and clutch through the steering-wheel device class. By default it presents itself as a Fanatec Podium (`0eb7:0e05`), which GT Sport drives through its Fanatec SDK; it can present itself as a Logitech G29 (`046d:c24f`) instead, which GT Sport drives through its `logiWheel.prx`. The wheel's mapped buttons also reach player 1's ordinary pad, so menus can be used with it.
 
 Without any configuration:
 
@@ -104,6 +104,8 @@ Handbrake = JOYBUTTON:24@Shifter
 
 ### Picking your wheel, pedals and shifter
 
+Which wheel the game then sees, and why you may want another one: [Which wheel does the game see?](WHEEL_MODELS.md)
+
 RyGT gives force feedback to the wheels it knows. If yours only steers, or the force goes to another device (a shifter with motors, for example), pick your wheel base in the launcher: **Wheel & Pedals > Wheel > My wheel is**. The choice is saved in `<serial>.ryty-wheel.ini` on your PC, for each game, and counts from the next start of the game. It needs a wheel whose Windows driver offers DirectInput force feedback; the launcher says so when it does not.
 
 **Wheel & Pedals > Pedals** and **Wheel & Pedals > Shifter** have the same list. Picked pedals are used alone, whatever else is connected; without a pick RyGT looks on the wheel first and then on other devices. Pedals and shifters need no force feedback. **Detect all** asks for each pedal, or each gear, in turn and saves them in `ryty-input.ini`. A picked shifter or pedal set is not taken for the wheel, and with the wheel picked too it gets no centering spring.
@@ -123,13 +125,13 @@ Optional, beside the game executable, with `Key = Value` lines:
 | `PedalMax` | 65535 | Pedal value reported at full press. |
 | `PedalDeadzone` | 2 | Percent of pedal travel ignored at the released end (0-20), so a noisy pedal rests at 0. |
 | `AngleUnit` | `deg` | Unit of the reported steering angle (`deg` or `rad`). |
-| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec direct-drive base, `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS. The launcher sets it when you pick your wheel: a Logitech and a T300RS are themselves, every other wheel is a Fanatec base. |
+| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec Podium (DD1, DD2), `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS; GT7 only: `0eb7:0e07` a Fanatec GT DD Pro and `0eb7:0e07:0c` a GT DD Extreme (the game then sends its vibration too), `0eb7:0e04` a Fanatec CSL Elite, `046d:c269` a Logitech G PRO, `046d:c274` an RS50, `044f:b684` a Thrustmaster T-GT, `044f:b6a1` a T598, `044f:b677` a T150; GT7 1.73 only: `346e:0004` a MOZA (R5 or R16). The launcher sets it when you pick your wheel: a base the game knows is itself, except that an RS50 begins as a G29 and a T150, a T-GT and a T598 as a T300RS; another wheel of a make GT7 knows is the nearest base of that make, and every other make is a Fanatec Podium. |
 | `Capability` | 0 | Steering-wheel capability bits reported to the game. |
 | `FfbGain` | 100 | Force feedback strength in percent (0-200). |
 | `FfbInvert` | 0 | 1 reverses the direction of constant forces. |
 | `FfbDamping` | 10 | Damping against the wheel's speed, in percent (0-100), added to the constant force; raise it if the wheel oscillates on straights or when parked. With the smooth force (a Fanatec wheel, and MOZA), FfbGain above 100 does not raise it. |
 | `FfbDetail` | 0 | Extra force for quick changes such as kerbs and bumps, in percent (0-200); the steady force is unchanged. |
-| `FfbVibration` | 200 | GT7 1.73 with MOZA: strength of the game's vibration stream (engine and road rumble), in percent (0-400); 200 is gain 2, 0 turns it off. |
+| `FfbVibration` | 200 | GT7 with a GT DD Pro or (1.73) a MOZA in `Present`: strength of the game's vibration (road, kerbs, grass), in percent (0-400; the launcher's slider ends at 100 for a GT DD Pro); 200 is gain 2, 0 turns it off. The launcher sets 200 for a MOZA, 20 for a GT DD Pro (the game sends it about ten times as strong) and 0 for any other. |
 | `FfbRestart` | 0 | 1 starts the constant force again 20 times a second, for wheels that stop an endless force by themselves. |
 | `FfbSmoothing` | 50 | GT7 only: joins the steps in the game's force, in percent (0-100). 50 runs to each new force over one step of the game, about a hundredth of a second; 0 plays the forces as they come. |
 | `FfbFeel` | 0 | GT7 only, with a Fanatec wheel in `Present`: lets the end of the grip be felt, in percent (0-100). When the rear begins to slide the wheel pulls into the slide, when the front runs out of grip it goes light. 0 is the game's force alone. |
