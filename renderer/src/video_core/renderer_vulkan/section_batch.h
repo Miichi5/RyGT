@@ -12,7 +12,7 @@
 
 namespace Vulkan {
 
-/// Splits a multi-recorder section across secondary command lists and Vulkan
+/// PERF-SGT-606: splits a multi-recorder section across secondary command lists and Vulkan
 /// submissions so every submission stays within the FIX-SGT-573 / FEAT-SGT-544 batch limit
 /// (64 commands on AMD by default, 512 elsewhere, or SHADGT_BATCH_COMMANDS=16..4096).
 ///
@@ -98,7 +98,7 @@ struct SectionBatchPlan {
     }
 };
 
-/// Diagnostic verifier for actual Vulkan submission command counts under FIX-SGT-573
+/// PERF-SGT-606: diagnostic verifier for actual Vulkan submission command counts under FIX-SGT-573
 /// semantics (same command counter as NativeRenderer::ChunkFlushCheck).
 struct SectionBatchAudit {
     static constexpr size_t Buckets = 8;

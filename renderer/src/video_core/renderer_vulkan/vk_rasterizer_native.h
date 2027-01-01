@@ -197,7 +197,7 @@ public:
     /// All chunks taken are recorded: `draws` total, `helpers` by non-main recorders,
     /// and `chunk_draws` gives the draw count of each chunk (0..chunks-1) for per-batch submission accounting.
     void CloseSection(u32 draws, u32 helpers, std::span<const u32> chunk_draws = {});
-    /// Audits actual submitted command counts under FIX-SGT-573 semantics.
+    /// PERF-SGT-606: audits actual submitted command counts under FIX-SGT-573 semantics.
     void NoteSubmitAudit();
     /// Every recorder on its own view, the first time it has a chunk; then around each chunk.
     void JoinSection();
@@ -817,7 +817,7 @@ private:
         const Stream* stream = nullptr; ///< the main recorder's: not touched until the end
         RenderState state{};            ///< of the pass, without clears
         u64 tick = 0;                   ///< of the first submission the section starts in
-        /// Chunk-to-submission plan and sub-lists for respecting FIX-SGT-573 batch limits.
+        /// PERF-SGT-606: chunk-to-submission plan and sub-lists for respecting FIX-SGT-573 batch limits.
         SectionBatchPlan plan{};
         vk::CommandBuffer active_cmd{}; ///< VkCommands thread only: current sub-list during chunk replay
         std::array<Native::Rhi::CommandList*, 32> sub_lists{};
@@ -1161,7 +1161,7 @@ private:
     void CopyDisplayCrop(const Native::ImageEntry& source, Native::ImageEntry& crop,
                          vk::Extent2D visible);
     void ChunkFlushCheck();
-    /// Active FIX-SGT-573 / FEAT-SGT-544 command batch limit (64 on AMD, 512 elsewhere).
+    /// PERF-SGT-606: active FIX-SGT-573 / FEAT-SGT-544 command batch limit (64 on AMD, 512 elsewhere).
     u32 BatchCommands() const;
     u64 ActiveSubmissionTick() const noexcept;
     /// Worst-case submission tick for work being recorded now (covers every sub-batch

@@ -1244,7 +1244,7 @@ void NativeRenderer::SpliceStream(Stream& s, u64 tick) {
     s.gathers.clear(); // PERF-GTS-365: they went with the list
     s.gather_max = 0;
     s.gather_bytes = 0; // FIX-SGT-282
-    NoteSplicedCommands(ActiveSubmissionTick(), s.commands); // FIX-SGT-573
+    NoteSplicedCommands(ActiveSubmissionTick(), s.commands); // PERF-SGT-606
     s.commands = 0;
     s.list = nullptr;
     s.cmd = CmdBuf{};

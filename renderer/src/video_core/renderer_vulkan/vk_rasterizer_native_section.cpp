@@ -152,7 +152,7 @@ bool NativeRenderer::SmoothsMirror() const noexcept {
 }
 
 const char* NativeRenderer::WhyNoSections() const {
-    // FIX-SGT-573 / PERF-SGT-516: allow AMD GPUs alongside NVIDIA; multi-recorder sections split across
+    // PERF-SGT-606: allow AMD GPUs alongside NVIDIA; multi-recorder sections split across
     // secondary command lists and submissions to honor FIX-SGT-573's command batch limit.
     if (r.instance.GetVendorID() != 0x10DE && r.instance.GetVendorID() != 0x1002) {
         return "the card is neither NVIDIA's nor AMD's";
@@ -317,7 +317,7 @@ bool NativeRenderer::OpenSection(const SectionReplay& replay) {
     PrepareImages();
     SectionBook& book = *section_book;
     Splice(); // the pass so far (accumulates s.commands into unsent_commands)
-    // FIX-SGT-573 / PERF-SGT-516: plan chunk-to-submission splitting against FIX-SGT-573 / FEAT-SGT-544's limit.
+    // PERF-SGT-606: plan chunk-to-submission splitting against FIX-SGT-573 / FEAT-SGT-544's limit.
     // Flush prior unsent work first when not even one full chunk of 16 draws fits alongside it.
     const SectionBatchPlan plan =
         SectionBatchPlan::Make(BatchCommands(), 16u, 32u, UnsentInCurrentTick());
@@ -352,15 +352,15 @@ bool NativeRenderer::OpenSection(const SectionReplay& replay) {
     book.tick = r.scheduler.CurrentTick();
     book.plan = plan;
     book.sub_list_count = plan.MaxBatches();
-    ASSERT_MSG(book.sub_list_count <= book.sub_lists.size(), "FIX-SGT-573: too many section sub-lists");
-    // FIX-SGT-573 / PERF-SGT-516: publish the section's worst-case final submission tick before helpers record,
+    ASSERT_MSG(book.sub_list_count <= book.sub_lists.size(), "PERF-SGT-606: too many section sub-lists");
+    // PERF-SGT-606: publish the section's worst-case final submission tick before helpers record,
     // so BindlessHeap table windows, slots, ahead arenas, and RHI retirements outlive every sub-batch.
     section_retire_tick.store(book.tick + book.sub_list_count - 1, std::memory_order_release);
     book.sub_lists[0] = s.list;
     CommandRing* const main_ring = r.scheduler.CommandThreadRing();
     for (u32 b = 1; b < book.sub_list_count; ++b) {
         auto* const extra = device->AcquireDeferredCommandList(main_ring);
-        ASSERT_MSG(extra, "FIX-SGT-573: no deferred list for section batch");
+        ASSERT_MSG(extra, "PERF-SGT-606: no deferred list for section batch");
         book.sub_lists[b] = extra;
     }
     book.section = replay.section;
@@ -395,7 +395,7 @@ bool NativeRenderer::OpenSection(const SectionReplay& replay) {
             const u32 batch = plan.BatchOfChunk(number);
             if (batch != current_batch) {
                 ASSERT_MSG(batch == current_batch + 1 && batch < plan.MaxBatches(),
-                           "FIX-SGT-573: out-of-order section batch transition");
+                           "PERF-SGT-606: out-of-order section batch transition");
                 book_ptr->active_cmd.endRendering();
                 book_ptr->active_cmd.end();
                 lists[batch]->BeginReplayed();
@@ -466,8 +466,8 @@ void NativeRenderer::JoinSection() {
         s.gather_bytes = 0;
     }
     CommandRing* const ring = book.rings[t_recorder_slot].get();
-    // FIX-SGT-573 / PERF-SGT-516: route every recorder's chunk commands through book.active_cmd so VkCommands
-    // can rotate secondary command lists at FIX-SGT-573 batch boundaries.
+    // PERF-SGT-606: route every recorder's chunk commands through book.active_cmd so VkCommands
+    // can rotate secondary command lists at batch boundaries.
     const auto* const active_slot = reinterpret_cast<const u64*>(&book.active_cmd);
     part.lent = device->LendCommandList(from.list, ring, active_slot);
     ASSERT_MSG(part.lent, "PERF-SGT-516: the section's list has no ring");
@@ -597,7 +597,7 @@ void NativeRenderer::CloseSection(u32 draws, u32 helpers, std::span<const u32> c
         part->end_wishes.clear();
     }
 
-    // FIX-SGT-573 / PERF-SGT-516: determine exact per-batch draw counts so every submission stays <= BatchCommands().
+    // PERF-SGT-606: determine exact per-batch draw counts so every submission stays <= BatchCommands().
     std::array<u32, 32> fallback_chunks{};
     if (chunk_draws.empty() && draws != 0) {
         u32 left = draws;
@@ -612,7 +612,7 @@ void NativeRenderer::CloseSection(u32 draws, u32 helpers, std::span<const u32> c
     std::array<u32, 32> batch_draws{};
     const u32 used_batches = book.plan.SumBatchDraws(chunk_draws, batch_draws);
     ASSERT_MSG(used_batches >= 1 && used_batches <= book.sub_list_count,
-               "FIX-SGT-573: section sub-batch count out of bounds");
+               "PERF-SGT-606: section sub-batch count out of bounds");
 
     // Record the prologue into primary first (before sub_lists[0]), keeping all prologue resources
     // alive until final_tick so later sub-batches reading prologue copies/uploads never see UAF.
@@ -808,7 +808,7 @@ void NativeRenderer::CloseSection(u32 draws, u32 helpers, std::span<const u32> c
     r.scheduler.ResumePendingOperations();
     auto& counted = Common::GetWorkCounters().draws; // as Rasterizer::Draw does
     counted.store(counted.load(std::memory_order_relaxed) + helpers, std::memory_order_relaxed);
-    // FIX-SGT-573 / PERF-SGT-516: flush the final sub-batch using the active FIX-SGT-573 / FEAT-SGT-544 batch
+    // PERF-SGT-606: flush the final sub-batch using the active FIX-SGT-573 / FEAT-SGT-544 batch
     // limit (64 on AMD, 512 elsewhere) instead of hardcoded 512/128 thresholds.
     const u32 limit = BatchCommands();
     const u32 feed_min = std::min(128u, limit);

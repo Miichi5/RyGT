@@ -567,7 +567,7 @@ public:
     /// Wraps an externally managed command buffer (e.g. from the scheduler's primary session).
     virtual std::unique_ptr<CommandList> WrapCommandBuffer(u64 native_cmdbuf) { return nullptr; }
     /// PERF-SGT-516: another object for the list `of` (from AcquireDeferredCommandList): what is recorded through it goes into
-    /// `command_ring`, for the same command buffer (or `handle_slot`, when a section rotates sub-lists for FIX-SGT-573).
+    /// `command_ring`, for the same command buffer (or `handle_slot`, when a section rotates sub-lists for PERF-SGT-606).
     /// Its Begin and End do nothing. It may go before the ring is replayed.
     virtual std::unique_ptr<CommandList> LendCommandList(const CommandList* of, void* command_ring,
                                                          const u64* handle_slot = nullptr) {

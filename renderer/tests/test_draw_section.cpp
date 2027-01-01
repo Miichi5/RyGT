@@ -354,7 +354,7 @@ TEST(DrawSection, EveryRecorderHasTheRegistersOfItsDraws) {
     }
 }
 
-// Regression tests for FIX-SGT-573 command batching inside multi-recorder sections.
+// PERF-SGT-606: regression tests for FIX-SGT-573 command batching inside multi-recorder sections.
 
 TEST(SectionBatchPlan, EnforcesAmd64LimitAcrossLongSharedPassesAndPriorUnsent) {
     using Vulkan::SectionBatchPlan;

@@ -6,7 +6,7 @@ bindless and an NVIDIA or AMD card. In GT Sport it works in races, where the com
 or with the UI drawn at screen resolution (`SHADGT_UI_HIRES`; GT Sport on a screen filled from its 16:9 picture has that too), there is one recorder. When something stands in its way the log says what: `PERF-SGT-516 (SHADGT_RECORDERS): one recorder,
 because ...` (`MakeSections`, `StartSections` and `NativeRenderer::WhyNoSections`).
 
-On AMD GPUs, `FIX-SGT-573` submits graphics work at most every 64 commands (`SHADGT_BATCH_COMMANDS`). Shared passes still
+On AMD GPUs (`PERF-SGT-606`), `FIX-SGT-573` submits graphics work at most every 64 commands (`SHADGT_BATCH_COMMANDS`). Shared passes still
 record their chunks in parallel across recorders, while `OpenSection` and `CloseSection` rotate secondary command lists at
 chunk boundaries (`SectionBatchPlan`, `section_batch.h`) and submit each sub-batch separately so no Vulkan submission
 exceeds the configured batch limit; `SHADGT_BATCH_AUDIT=1` (on by default in Diagnostics builds) verifies actual

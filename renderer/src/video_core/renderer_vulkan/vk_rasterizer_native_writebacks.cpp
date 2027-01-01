@@ -941,7 +941,7 @@ void NativeRenderer::NoteSubmitAudit() {
         static std::atomic<u32> warn_count{0};
         if (warn_count.fetch_add(1, std::memory_order_relaxed) < 20) {
             LOG_WARNING(Render_Vulkan,
-                        "FIX-SGT-573 batch audit: submission exceeded FIX-SGT-573 limit "
+                        "PERF-SGT-606 batch audit: submission exceeded FIX-SGT-573 limit "
                         "({} > {} commands, section={})",
                         submitted, limit, from_section ? 1 : 0);
         }
@@ -954,7 +954,7 @@ void NativeRenderer::NoteSubmitAudit() {
         if (snap.submits != 0) {
             const double avg = double(snap.total_commands) / double(snap.submits);
             LOG_WARNING(Render_Vulkan,
-                        "FIX-SGT-573 batch audit (limit={}): submits={} (section={}) avg={:.1f} "
+                        "PERF-SGT-606 batch audit (limit={}): submits={} (section={}) avg={:.1f} "
                         "max={} over_limit={} hist[<=16:{},17-32:{},33-48:{},49-64:{},65-128:{},"
                         "129-256:{},257-512:{},>512:{}]",
                         limit, snap.submits, snap.section_submits, avg, snap.max_commands,
